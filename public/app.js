@@ -1654,3 +1654,34 @@ async function renderPage(page) {
 if (token && currentUser) showApp();
 else if (isAdminPortalContext()) showLoginScreen('Sign in with an administrator account to access the Admin Portal.');
 else showGuestStorefront('Menu');
+
+function mountGcashReceiverCard(totalAmount) {
+  const refInput = document.querySelector(
+    '#dashboard input[placeholder*="GCash Ref"], #dashboard input[name*="reference"], #dashboard input[name*="proof"]'
+  );
+  const paymentSelect = document.querySelector(
+    '#dashboard select[name*="payment"], #dashboard select[id*="payment"]'
+  );
+  const existingCard = document.getElementById('gcashReceiverCard');
+
+  if (!refInput || typeof window.renderIchigoGcashCard !== 'function') return;
+
+  const isGcash = !paymentSelect || String(paymentSelect.value).toLowerCase().includes('gcash');
+  if (!isGcash) {
+    if (existingCard) existingCard.remove();
+    return;
+  }
+
+  if (!existingCard) {
+    const targetWrapper = refInput.closest('label') || refInput.parentElement;
+    const card = window.renderIchigoGcashCard(totalAmount);
+    if (targetWrapper && targetWrapper.parentElement && card) {
+      targetWrapper.parentElement.insertBefore(card, targetWrapper);
+    }
+  } else {
+    const amtEl = existingCard.querySelector('[data-gcash-amount]');
+    if (amtEl && typeof totalAmount === 'number' && !Number.isNaN(totalAmount)) {
+      amtEl.textContent = `₱${totalAmount.toFixed(2)}`;
+    }
+  }
+}

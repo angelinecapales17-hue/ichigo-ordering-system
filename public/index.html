@@ -9,6 +9,50 @@
     [hidden] {
       display: none !important;
     }
+
+    .gcash-payment-card {
+      border: 1px solid rgba(255, 193, 7, 0.35);
+      background: rgba(255, 255, 255, 0.03);
+      border-radius: 12px;
+      padding: 14px;
+      margin: 10px 0 14px;
+    }
+
+    .gcash-payment-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .gcash-payment-badge {
+      font-size: 0.75rem;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: rgba(255, 193, 7, 0.18);
+      font-weight: 600;
+    }
+
+    .gcash-payment-row {
+      margin: 4px 0;
+      font-size: 0.92rem;
+    }
+
+    .gcash-payment-note {
+      margin: 8px 0 0;
+      font-size: 0.82rem;
+      opacity: 0.85;
+    }
+
+    .gcash-payment-qr {
+      display: block;
+      max-width: 180px;
+      width: 100%;
+      height: auto;
+      margin-top: 10px;
+      border-radius: 8px;
+    }
   </style>
 </head>
 <body>
@@ -87,6 +131,54 @@
     </section>
   </div>
 
+  <!-- Reusable GCash receiver details block for checkout -->
+  <template id="gcashDetailsTemplate">
+    <div id="gcashReceiverCard" class="gcash-payment-card">
+      <div class="gcash-payment-header">
+        <strong>GCash Receiver Details (Pay First)</strong>
+        <span class="gcash-payment-badge">Payment First</span>
+      </div>
+      <p class="gcash-payment-row"><strong>Account Name:</strong> <span data-gcash-name>ICHIGO MILK TEA</span></p>
+      <p class="gcash-payment-row"><strong>GCash Number:</strong> <span data-gcash-number>09XX XXX XXXX</span></p>
+      <p class="gcash-payment-row"><strong>Amount to Pay:</strong> <span data-gcash-amount>₱0.00</span></p>
+      <p class="gcash-payment-note">
+        Send the exact amount on your GCash app first, then enter your GCash Reference # in the proof field.
+      </p>
+    </div>
+  </template>
+
+  <script>
+    window.ICHIGO_GCASH = {
+      accountName: 'ICHIGO MILK TEA',
+      number: '09XX XXX XXXX',
+      qrUrl: '' // Optional: e.g. '/ichigo-gcash-qr.png'
+    };
+
+    window.renderIchigoGcashCard = function renderIchigoGcashCard(totalAmount) {
+      const tpl = document.getElementById('gcashDetailsTemplate');
+      if (!tpl) return null;
+      const frag = tpl.content.cloneNode(true);
+      const cfg = window.ICHIGO_GCASH || {};
+      const nameEl = frag.querySelector('[data-gcash-name]');
+      const numEl = frag.querySelector('[data-gcash-number]');
+      const amtEl = frag.querySelector('[data-gcash-amount]');
+      const cardEl = frag.querySelector('#gcashReceiverCard');
+
+      if (nameEl) nameEl.textContent = cfg.accountName || 'ICHIGO MILK TEA';
+      if (numEl) numEl.textContent = cfg.number || '09XX XXX XXXX';
+      if (amtEl && typeof totalAmount === 'number' && !Number.isNaN(totalAmount)) {
+        amtEl.textContent = `₱${totalAmount.toFixed(2)}`;
+      }
+      if (cardEl && cfg.qrUrl) {
+        const img = document.createElement('img');
+        img.src = cfg.qrUrl;
+        img.alt = 'ICHIGO GCash QR Code';
+        img.className = 'gcash-payment-qr';
+        cardEl.appendChild(img);
+      }
+      return frag;
+    };
+  </script>
   <script src="/app.js"></script>
 </body>
 </html>
