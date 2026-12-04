@@ -3,6 +3,15 @@ let token = localStorage.getItem('ichigo_token');
 let currentUser = JSON.parse(localStorage.getItem('ichigo_user') || 'null');
 let cart = [];
 let lastOrder = null;
+let pendingAfterLogin = null; // 'checkout' | 'review' | null
+
+const ADMIN_PORTAL_URL = '/?portal=admin';
+const isAdminPortalContext = () => {
+  const params = new URLSearchParams(window.location.search || '');
+  const p = (window.location.pathname || '').toLowerCase();
+  const h = (window.location.hash || '').toLowerCase();
+  return params.get('portal') === 'admin' || p.startsWith('/admin') || h.includes('admin');
+};
 
 const money = n => '₱' + Number(n || 0).toFixed(2);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({
@@ -46,7 +55,8 @@ const NAV_ICONS = {
   'My Orders': `<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="13" y2="16"/></svg>`,
   'Reviews': `<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
   'Profile': `<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
-  'Settings': `<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`
+  'Settings': `<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+  'Sign In': `<svg class="nav-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>`
 };
 
 function navLabelWithIcon(label) {
@@ -69,18 +79,36 @@ function refreshNavLabels() {
 
 function highlightNav(pageName) {
   document.querySelectorAll('#portalNav .nav-btn').forEach(b => {
-    b.classList.toggle('active', b.dataset.page === pageName);
+    const isMatch = b.dataset.page === pageName;
+    b.classList.toggle('active', isMatch);
+    if (isMatch && typeof b.scrollIntoView === 'function') {
+      b.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    }
   });
   refreshNavLabels();
 }
 
-function showLoginScreen() {
+function hidePublicAdminRoleButtons() {
+  document.querySelectorAll('.role-pick[data-role="admin"], .reg-role-pick[data-role="admin"]').forEach(el => {
+    el.style.display = 'none';
+  });
+  if (isAdminPortalContext()) {
+    const roleGroup = $('#publicLoginRoleGroup');
+    if (roleGroup) roleGroup.style.display = 'none';
+    const roleInput = $('#loginRoleInput');
+    if (roleInput) roleInput.value = 'admin';
+  }
+}
+
+function showLoginScreen(reasonMsg = '') {
   $('#appView').hidden = true;
   $('#authView').hidden = false;
   $('#logoutBtn').hidden = true;
   $('#roleChip').hidden = true;
   $('#welcome').textContent = '';
-  setAuthTab('login');
+  hidePublicAdminRoleButtons();
+  setAuthTab('login', Boolean(reasonMsg));
+  if (reasonMsg) $('#authMessage').textContent = reasonMsg;
 
   const authBox = $('#authView');
   if (authBox && !document.getElementById('ichigoLoginHero')) {
@@ -93,7 +121,22 @@ function showLoginScreen() {
     `;
     authBox.prepend(hero);
   }
+
+  if (authBox && !document.getElementById('backToMenuFromAuthBtn')) {
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.id = 'backToMenuFromAuthBtn';
+    backBtn.className = 'small-btn';
+    backBtn.style.cssText = 'margin-top:10px;width:100%;';
+    backBtn.textContent = '← Browse Menu First (Guest)';
+    backBtn.onclick = () => {
+      pendingAfterLogin = null;
+      showGuestStorefront('Menu');
+    };
+    authBox.appendChild(backBtn);
+  }
 }
+
 function setAuthTab(tabName, keepMessage = false) {
   const isLogin = tabName !== 'register';
   document.querySelectorAll('.tab').forEach(x => x.classList.toggle('active', x.dataset.tab === (isLogin ? 'login' : 'register')));
@@ -119,15 +162,19 @@ function updateLoginRoleButton() {
 }
 
 function setLoginRole(nextRole) {
+  const cleanRole = nextRole === 'admin' && !isAdminPortalContext() ? '' : nextRole;
   const input = $('#loginRoleInput');
-  if (input) input.value = nextRole;
+  if (input) input.value = cleanRole;
   document.querySelectorAll('.role-pick').forEach(x => {
-    x.classList.toggle('active', x.dataset.role === nextRole);
+    x.classList.toggle('active', x.dataset.role === cleanRole);
   });
   updateLoginRoleButton();
 }
+
 function setRegisterRole(role) {
-  const cleanRole = (role || 'customer').toLowerCase();
+  const cleanRole = ['customer', 'cashier', 'rider'].includes((role || '').toLowerCase())
+    ? role.toLowerCase()
+    : 'customer';
   const input = $('#registerRoleInput');
   const submitBtn = $('#registerForm button[type="submit"]');
   const notice = $('#staffRoleNotice');
@@ -148,6 +195,7 @@ function setRegisterRole(role) {
 document.addEventListener('click', e => {
   const loginBtn = e.target.closest('.role-pick');
   if (loginBtn) {
+    if (loginBtn.dataset.role === 'admin') return;
     const input = $('#loginRoleInput');
     const currentVal = input ? (input.value || '') : '';
     const nextRole = currentVal === loginBtn.dataset.role ? '' : (loginBtn.dataset.role || '');
@@ -157,10 +205,12 @@ document.addEventListener('click', e => {
 
   const regBtn = e.target.closest('.reg-role-pick');
   if (regBtn) {
+    if (regBtn.dataset.role === 'admin') return;
     setRegisterRole(regBtn.dataset.role || 'customer');
   }
 });
 
+hidePublicAdminRoleButtons();
 updateLoginRoleButton();
 setRegisterRole('customer');
 
@@ -168,8 +218,12 @@ $('#registerForm').onsubmit = async e => {
   e.preventDefault();
   const dataObj = Object.fromEntries(new FormData(e.target));
   const selectedRole = (dataObj.role || 'customer').toLowerCase();
+  if (selectedRole === 'admin') {
+    $('#authMessage').textContent = 'Admin accounts are managed separately and cannot be registered publicly.';
+    return;
+  }
   if (selectedRole !== 'customer') {
-    $('#authMessage').textContent = 'Admin, cashier and rider accounts must be created by an administrator in the Staff tab.';
+    $('#authMessage').textContent = 'Cashier and rider accounts must be created by an administrator.';
     return;
   }
   dataObj.role = 'customer';
@@ -193,7 +247,7 @@ $('#registerForm').onsubmit = async e => {
 $('#loginForm').onsubmit = async e => {
   e.preventDefault();
   const payload = Object.fromEntries(new FormData(e.target));
-  if (!payload.role) delete payload.role;
+  if (!payload.role || (payload.role === 'admin' && !isAdminPortalContext())) delete payload.role;
   try {
     const d = await post('/login', payload);
     token = d.token;
@@ -213,7 +267,12 @@ function logoutNow() {
   currentUser = null;
   cart = [];
   lastOrder = null;
-  showLoginScreen();
+  pendingAfterLogin = null;
+  if (isAdminPortalContext()) {
+    showLoginScreen('Logged out of Admin Portal.');
+  } else {
+    showGuestStorefront('Menu');
+  }
 }
 
 $('#logoutBtn').onclick = logoutNow;
@@ -222,19 +281,73 @@ const pageSets = {
   admin: ['Overview', 'Products', 'Inventory', 'Orders', 'Dispatch', 'Staff', 'Customers', 'Reports', 'Settings', 'Payments'],
   cashier: ['POS', 'Active Queue', 'Order History', 'Products'],
   customer: ['Menu', 'Cart', 'My Orders', 'Reviews', 'Profile', 'Settings'],
-  rider: ['Delivery Board', 'My Deliveries', 'Earnings']
+  rider: ['Delivery Board', 'My Deliveries', 'Earnings'],
+  guest: ['Menu', 'Cart', 'Sign In']
 };
 
 function setCustomerNav(pageName) {
+  if (!currentUser || !token) {
+    if (pageName === 'Sign In') return showLoginScreen();
+    return showGuestStorefront(pageName === 'Cart' ? 'Cart' : 'Menu');
+  }
   highlightNav(pageName);
   renderPage(pageName);
 }
 
+function showGuestStorefront(initialPage = 'Menu') {
+  $('#authView').hidden = true;
+  $('#appView').hidden = false;
+  $('#logoutBtn').hidden = true;
+  $('#roleChip').hidden = false;
+  $('#welcome').textContent = 'Guest Mode · Browse first, sign in to checkout';
+  $('#roleChip').textContent = 'GUEST';
+  $('#portalTitle').textContent = 'ICHIGO';
+  $('#portalSubtitle').textContent = 'Fresh Milk Tea in Catarman! Browse our menu and customize your drink before signing in.';
+  $('#portalLabel').textContent = 'ICHIGO STOREFRONT';
+
+  const navItems = pageSets.guest;
+  $('#portalNav').innerHTML = navItems.map((t, i) => `<button class="nav-btn${t === initialPage || (!initialPage && i === 0) ? ' active' : ''}" data-page="${esc(t)}">${navLabelWithIcon(t)}</button>`).join('');
+  document.querySelectorAll('#portalNav .nav-btn').forEach(b => {
+    b.onclick = () => {
+      if (b.dataset.page === 'Sign In') return showLoginScreen();
+      document.querySelectorAll('#portalNav .nav-btn').forEach(x => x.classList.toggle('active', x === b));
+      renderPage(b.dataset.page);
+    };
+  });
+  renderPage(initialPage === 'Cart' ? 'Cart' : 'Menu');
+}
+
 function showApp() {
   if (!currentUser || !token) {
-    showLoginScreen();
+    if (isAdminPortalContext()) {
+      showLoginScreen('Sign in with an administrator account to access the Admin Portal.');
+    } else {
+      showGuestStorefront('Menu');
+    }
     return;
   }
+
+  if (currentUser.role === 'admin' && !isAdminPortalContext()) {
+    $('#authView').hidden = true;
+    $('#appView').hidden = false;
+    $('#logoutBtn').hidden = false;
+    $('#roleChip').hidden = false;
+    $('#welcome').textContent = 'Hello, ' + currentUser.name;
+    $('#roleChip').textContent = 'ADMIN PORTAL';
+    $('#portalTitle').textContent = 'Separate Admin Portal';
+    $('#portalSubtitle').textContent = 'Admin management is separated from the customer storefront.';
+    $('#portalLabel').textContent = 'ICHIGO ADMIN';
+    $('#portalNav').innerHTML = `<button class="nav-btn active" data-page="AdminPortalLink">${navLabelWithIcon('Overview')}</button>`;
+    $('#dashboard').innerHTML = panel('Admin Portal Separation', `
+      <p class="muted">For security and portal separation, Admin access uses the dedicated Admin Portal endpoint (<code>${esc(ADMIN_PORTAL_URL)}</code>) while connected to the same ICHIGO database.</p>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px;">
+        <a class="primary" href="${esc(ADMIN_PORTAL_URL)}" style="text-decoration:none;display:inline-block;padding:10px 16px;">Open Dedicated Admin Portal</a>
+        <button type="button" class="small-btn" onclick="logoutNow()">Log Out</button>
+      </div>
+    `);
+    return;
+  }
+
   const role = pageSets[currentUser.role] ? currentUser.role : 'customer';
   const navItems = pageSets[role];
   $('#authView').hidden = true;
@@ -259,6 +372,18 @@ function showApp() {
       renderPage(b.dataset.page);
     };
   });
+
+  if (pendingAfterLogin === 'checkout' && role === 'customer') {
+    pendingAfterLogin = null;
+    renderPage('Cart');
+    return;
+  }
+  if (pendingAfterLogin === 'review' && role === 'customer') {
+    pendingAfterLogin = null;
+    renderPage('Reviews');
+    return;
+  }
+  pendingAfterLogin = null;
   renderPage(navItems[0]);
 }
 
@@ -342,7 +467,7 @@ const ICES = ['No Ice', 'Less Ice', 'Regular'];
 function customize(p, source) {
   if (!p) return;
   const area = $('#cartArea') || $('#dashboard');
-  let state = { size: 'Small', sizeExtra: 0, toppings: [], sugar: '100%', ice: 'No Ice', qty: 1 };
+  let state = { size: 'Small', sizeExtra: 0, toppings: [], sugar: '100%', ice: 'Regular', qty: 1 };
   const unitPrice = () => Number(p.price) + state.sizeExtra + state.toppings.reduce((s, t) => s + t.price, 0);
 
   const draw = () => {
@@ -432,7 +557,7 @@ function customize(p, source) {
         source
       });
       refreshNavLabels();
-      if (currentUser?.role === 'customer' && source === 'online') {
+      if ((!currentUser || currentUser.role === 'customer') && source === 'online') {
         renderPage('Cart');
       } else {
         showCart(source);
@@ -441,17 +566,18 @@ function customize(p, source) {
   };
 
   draw();
-  area.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  area.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
 function showCart(source) {
   const area = $('#cartArea') || $('#dashboard');
-  if (currentUser?.role === 'customer' && source === 'online') {
+  if ((!currentUser || currentUser.role === 'customer') && source === 'online') {
     highlightNav('Cart');
   } else {
     refreshNavLabels();
   }
 
+  const isLoggedInCustomer = Boolean(token && currentUser && currentUser.role === 'customer');
   const subtotal = cart.reduce((a, p) => a + (Number(p.unitPrice ?? p.price)) * p.quantity, 0);
   const savedProfile = JSON.parse(localStorage.getItem('ichigo_profile') || '{}');
   const defaultAddr = savedProfile.address || 'Brgy. Cawayan, Catarman, Northern Samar';
@@ -479,28 +605,29 @@ function showCart(source) {
     <div><span class="muted" style="margin-right:8px;">Order Total</span><strong class="price" style="font-size:1.1rem;">${money(subtotal)}</strong></div>
   </div>
   ${cart.length ? `<div style="margin-top:14px;">
-    <button type="button" class="primary" id="openCheckoutBtn" style="width:100%;">Proceed to Checkout</button>
+    <button type="button" class="primary" id="openCheckoutBtn" style="width:100%;">${source === 'online' && !isLoggedInCustomer ? 'Sign In to Proceed to Checkout' : 'Proceed to Checkout'}</button>
     <div id="checkoutPanel" hidden style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
-      <h3 style="margin:0 0 10px;">Checkout · Order Summary</h3>
+      <h3 style="margin:0 0 10px;">Checkout · Payment First Verification</h3>
       <div class="cart-item-box" style="margin-bottom:12px;">
         ${cart.map(p => `<div style="display:flex;justify-content:space-between;gap:8px;"><span>${esc(p.name)} ×${p.quantity} (${esc(p.size)}, ${esc(p.sugar)}, ${esc(p.ice)})</span><strong class="price">${money((Number(p.unitPrice ?? p.price)) * p.quantity)}</strong></div>`).join('')}
         <div style="display:flex;justify-content:space-between;padding-top:8px;border-top:1px solid var(--border);"><span class="muted">Sub Total</span><span>${money(subtotal)}</span></div>
         <div style="display:flex;justify-content:space-between;"><b>Total</b><strong class="price">${money(subtotal)}</strong></div>
       </div>
       <form id="checkout" class="form-grid">
-        <label>Customer name<input name="customer_name" value="${source === 'pos' ? 'Walk-in Customer' : esc(currentUser.name)}" required></label>
-        <label>Phone<input name="customer_phone" placeholder="09XX-XXX-XXXX"></label>
+        <label>Customer name<input name="customer_name" value="${source === 'pos' ? 'Walk-in Customer' : esc(currentUser?.name || '')}" required></label>
+        <label>Phone<input name="customer_phone" placeholder="09XX-XXX-XXXX" required></label>
         <label>Fulfillment<select name="fulfillment" id="checkoutFulfillment"><option value="pickup">Pick-up</option><option value="delivery">Delivery</option></select></label>
-        <label>Payment method<select name="payment_method"><option value="cash">Cash</option><option value="gcash">G-Cash</option><option value="maya">Maya</option><option value="online_banking">Other bank card</option></select></label>
+        <label>Payment method (Payment First)<select name="payment_method" id="checkoutPayMethod"><option value="gcash">GCash</option><option value="maya">Maya</option><option value="qrph">QRPh</option><option value="cash">Cash</option></select></label>
+        <label class="wide">Payment reference / proof note (for verification)<input name="payment_reference" placeholder="e.g. GCash Ref # or receipt details"></label>
         <label class="wide">Complete address<input name="delivery_address" id="checkoutAddress" value="${source === 'pos' ? '' : esc(defaultAddr)}" placeholder="Type here (e.g. UEP Campus / Catarman, Northern Samar)"></label>
-        <p class="wide muted" style="margin:0;font-size:0.82rem;">Before proceeding, please review and confirm that all the information you have entered is correct and complete.</p>
-        <button type="submit" class="primary wide">Place Order · ${money(subtotal)}</button>
+        <p class="wide muted" style="margin:0;font-size:0.82rem;">Payment-first policy: Order preparation begins only after payment is submitted and verified as paid.</p>
+        <button type="submit" class="primary wide">Submit Payment & Place Order · ${money(subtotal)}</button>
       </form>
     </div>
   </div>` : ''}`);
 
   $('#addMoreBtn').onclick = () => {
-    if (currentUser?.role === 'customer' && source === 'online') {
+    if ((!currentUser || currentUser.role === 'customer') && source === 'online') {
       setCustomerNav('Menu');
     } else {
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -509,6 +636,11 @@ function showCart(source) {
   const openCheckoutBtn = $('#openCheckoutBtn');
   if (openCheckoutBtn) {
     openCheckoutBtn.onclick = () => {
+      if (source === 'online' && !isLoggedInCustomer) {
+        pendingAfterLogin = 'checkout';
+        showLoginScreen('Please log in with your customer account to proceed to checkout.');
+        return;
+      }
       const cp = $('#checkoutPanel');
       cp.hidden = !cp.hidden;
       if (!cp.hidden) cp.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -521,6 +653,10 @@ function showCart(source) {
   const form = $('#checkout');
   if (form) form.onsubmit = async e => {
     e.preventDefault();
+    if (source === 'online' && !isLoggedInCustomer) {
+      pendingAfterLogin = 'checkout';
+      return showLoginScreen('Please log in first before placing an order.');
+    }
     const f = Object.fromEntries(new FormData(e.target));
     if (f.fulfillment === 'delivery' && !String(f.delivery_address || '').trim()) {
       return alert('Please enter your complete delivery address.');
@@ -548,12 +684,13 @@ function showCart(source) {
           topping_extra: Number(p.topping_extra || 0)
         }))
       });
+      const initialPayStatus = d.paymentStatus || (f.payment_method === 'cash' ? 'pending' : 'for_verification');
       lastOrder = {
         orderCode: d.orderCode,
         subtotal: d.subtotal ?? subtotal,
         total: d.total ?? subtotal,
         orderStatus: d.orderStatus || 'placed',
-        paymentStatus: d.paymentStatus || 'pending',
+        paymentStatus: initialPayStatus,
         paymentMethod: f.payment_method,
         fulfillment: f.fulfillment,
         customerName: f.customer_name,
@@ -576,6 +713,10 @@ function whitePaperReceiptHtml(rec, mode = 'full') {
     0
   );
   const subVal = rec.subtotal ?? computedSub;
+  const isPaid = String(rec.paymentStatus || '').toLowerCase() === 'paid';
+  const bannerLabel = isPaid
+    ? (mode === 'confirmed' ? 'PAYMENT VERIFIED · ORDER RECEIPT' : 'OFFICIAL STORE RECEIPT')
+    : 'ORDER RECORD · AWAITING PAYMENT VERIFICATION';
 
   return `
     <div style="max-width:440px;margin:0 auto;background:#ffffff;color:#181410;border-radius:10px;padding:24px 22px;box-shadow:0 16px 38px rgba(0,0,0,0.5);border:1px solid #e6decb;font-family:'Courier New',Courier,monospace;">
@@ -583,7 +724,7 @@ function whitePaperReceiptHtml(rec, mode = 'full') {
         <div style="font-weight:900;letter-spacing:0.14em;font-size:1.25rem;color:#181410;">ICHIGO</div>
         <div style="font-size:0.78rem;color:#574c3f;">Catarman, Northern Samar</div>
         <div style="margin-top:6px;font-size:0.74rem;font-weight:800;letter-spacing:0.08em;color:#854d0e;">
-          *** ${mode === 'confirmed' ? 'STORE ORDER RECEIPT' : 'OFFICIAL STORE RECEIPT'} ***
+          *** ${bannerLabel} ***
         </div>
       </div>
 
@@ -601,7 +742,7 @@ function whitePaperReceiptHtml(rec, mode = 'full') {
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
             <div>
               <div style="font-weight:800;font-size:0.9rem;color:#181410;">${esc(i.name)} x${i.quantity || 1}</div>
-              <div style="font-size:0.76rem;color:#574c3f;">${esc(i.size || 'Small')} · ${esc(i.sugar || '100%')} · ${esc(i.ice || 'No Ice')}${i.toppings && i.toppings.length ? ' · ' + esc(i.toppings.join(', ')) : ''}</div>
+              <div style="font-size:0.76rem;color:#574c3f;">${esc(i.size || 'Small')} · ${esc(i.sugar || '100%')} · ${esc(i.ice || 'Regular')}${i.toppings && i.toppings.length ? ' · ' + esc(i.toppings.join(', ')) : ''}</div>
             </div>
             <div style="font-weight:800;font-size:0.9rem;color:#181410;white-space:nowrap;">${money((i.unit_price || i.unitPrice || 0) * (i.quantity || 1))}</div>
           </div>
@@ -639,13 +780,18 @@ function whitePaperReceiptHtml(rec, mode = 'full') {
 function renderOrderConfirmed(area, source) {
   if (!lastOrder) return renderPage(source === 'pos' ? 'POS' : 'Menu');
   refreshNavLabels();
-  area.innerHTML = panel('Order Confirmed! · Your order has been received', `
+  const isPaid = String(lastOrder.paymentStatus || '').toLowerCase() === 'paid';
+  const heading = isPaid
+    ? 'Payment Verified · Order Confirmed'
+    : 'Order Submitted · Awaiting Payment Verification';
+
+  area.innerHTML = panel(heading, `
     <div style="display:grid;gap:14px;">
       ${whitePaperReceiptHtml(lastOrder, 'confirmed')}
-      <p class="muted" style="margin:0;text-align:center;">Please prepare exact payment / details for ${esc(lastOrder.fulfillment)}.</p>
+      <p class="muted" style="margin:0;text-align:center;">${isPaid ? `Order is confirmed for ${esc(lastOrder.fulfillment)}.` : `Payment status is currently "${esc(lastOrder.paymentStatus)}". Order preparation starts once payment is verified as paid.`}</p>
       <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
         <button type="button" class="primary" id="trackMyOrderBtn">TRACK MY ORDER</button>
-        <button type="button" class="small-btn" id="viewConfirmedReceiptBtn">View Official Receipt</button>
+        <button type="button" class="small-btn" id="viewConfirmedReceiptBtn">View Receipt</button>
       </div>
     </div>
   `);
@@ -751,7 +897,7 @@ function renderOrderStatus(area, source, orderObj) {
 
   $('#viewReceiptBtn').onclick = () => renderReceipt(area, source, orderObj);
   $('#backFromStatusBtn').onclick = () => {
-    if (currentUser.role === 'customer') setCustomerNav('My Orders');
+    if (currentUser?.role === 'customer') setCustomerNav('My Orders');
     else renderPage(source === 'pos' ? 'Active Queue' : 'Orders');
   };
 }
@@ -782,7 +928,7 @@ function renderReceipt(area, source, orderObj = null) {
   `);
   $('#orderAgainBtn').onclick = () => {
     lastOrder = null;
-    if (currentUser?.role === 'customer' && source === 'online') {
+    if ((!currentUser || currentUser.role === 'customer') && source === 'online') {
       setCustomerNav('Menu');
     } else {
       renderPage(source === 'pos' ? 'POS' : 'Menu');
@@ -794,29 +940,64 @@ function ordersTable(rows, page) {
   return `<div class="section-head"><h2>${esc(page)}</h2><span class="muted">${rows.length} orders</span></div>${rows.length ? `<div class="panel table-wrap"><table class="data-table"><thead><tr><th>Order / Time</th><th>Customer</th><th>Items</th><th>Fulfillment</th><th>Total / Payment</th><th>Status / Action</th></tr></thead><tbody>${rows.map(o => {
     let items = [];
     try { items = typeof o.items_json === 'string' ? JSON.parse(o.items_json) : o.items_json || []; } catch {}
+    const isPaid = String(o.payment_status || '').toLowerCase() === 'paid';
     return `<tr>
       <td>${esc(o.order_code)}<br><small>${new Date(o.created_at).toLocaleString()}</small></td>
       <td>${esc(o.customer_name)}<br><small>${esc(o.customer_phone || '')}</small></td>
-      <td>${items.map(i => `${esc(i.name)} ×${i.quantity} (${esc(i.size || 'Small')}, ${esc(i.sugar || '100%')}, ${esc(i.ice || 'No Ice')}${Array.isArray(i.toppings) && i.toppings.length ? ', ' + esc(i.toppings.join(', ')) : ''})`).join('<br>')}</td>
+      <td>${items.map(i => `${esc(i.name)} ×${i.quantity} (${esc(i.size || 'Small')}, ${esc(i.sugar || '100%')}, ${esc(i.ice || 'Regular')}${Array.isArray(i.toppings) && i.toppings.length ? ', ' + esc(i.toppings.join(', ')) : ''})`).join('<br>')}</td>
       <td>${esc(o.fulfillment)}<br><small>${esc(o.delivery_address || '')}</small></td>
       <td>${money(o.total)}<br><small>${esc(o.payment_method)} · ${esc(o.payment_status)}</small></td>
-      <td>${currentUser.role === 'customer' ? `<span class="stock-pill ${['delivered'].includes(o.order_status) ? 'good' : o.order_status === 'cancelled' ? 'low' : ''}">${esc(String(o.order_status || '').replaceAll('_', ' '))}</span><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="small-btn track-row-btn" data-id="${o.id}">Track Order</button><button type="button" class="small-btn receipt-row-btn" data-id="${o.id}">Receipt</button></div>` : esc(o.order_status)}<br>${currentUser.role === 'rider' ? `<select class="rider-status" data-id="${o.id}"><option value="out_for_delivery">Picked up / On the way</option><option value="delivered">Delivered</option></select>` : ['admin', 'cashier'].includes(currentUser.role) ? `<select class="status-select" data-id="${o.id}"><option value="${o.order_status}">${o.order_status}</option>${['confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'].filter(x => x !== o.order_status).map(x => `<option value="${x}">${x}</option>`).join('')}</select>` : ''}${currentUser.role === 'admin' && o.payment_status !== 'paid' ? `<button class="small-btn verify" data-id="${o.id}">Verify paid</button>` : ''}</td>
+      <td>${currentUser.role === 'customer' ? `<span class="stock-pill ${['delivered'].includes(o.order_status) ? 'good' : o.order_status === 'cancelled' ? 'low' : ''}">${esc(String(o.order_status || '').replaceAll('_', ' '))}</span><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="small-btn track-row-btn" data-id="${o.id}">Track Order</button><button type="button" class="small-btn receipt-row-btn" data-id="${o.id}">Receipt</button></div>` : esc(o.order_status)}<br>${currentUser.role === 'rider' ? `<select class="rider-status" data-id="${o.id}" data-paid="${isPaid ? '1' : '0'}"><option value="out_for_delivery">Picked up / On the way</option><option value="delivered">Delivered</option></select>` : ['admin', 'cashier'].includes(currentUser.role) ? `<select class="status-select" data-id="${o.id}" data-paid="${isPaid ? '1' : '0'}"><option value="${o.order_status}">${o.order_status}</option>${['confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'].filter(x => x !== o.order_status).map(x => `<option value="${x}">${x}</option>`).join('')}</select>` : ''}${['admin', 'cashier'].includes(currentUser.role) && !isPaid ? `<button type="button" class="small-btn verify" data-id="${o.id}">Verify paid</button>` : ''}</td>
     </tr>`;
   }).join('')}</tbody></table></div>` : '<div class="empty">No orders found yet.</div>'}`;
 }
 
 function bindOrderActions(page) {
-  document.querySelectorAll('.status-select,.rider-status').forEach(s => s.onchange = async () => { try { await post('/orders/' + s.dataset.id + '/status', { status: s.value }, 'PATCH'); renderPage(page); } catch (e) { alert(e.message); } });
-  document.querySelectorAll('.verify').forEach(b => b.onclick = async () => { if (confirm('Confirm you have independently verified the payment?')) { await post('/orders/' + b.dataset.id + '/payment', { payment_status: 'paid' }, 'PATCH'); renderPage(page); } });
-  document.querySelectorAll('.track-row-btn').forEach(b => b.onclick = async () => {
-    const rows = await api('/orders');
-    const found = rows.find(x => String(x.id) === String(b.dataset.id));
-    if (found) renderOrderStatus($('#dashboard'), 'online', found);
+  document.querySelectorAll('.status-select,.rider-status').forEach(s => s.onchange = async () => {
+    const isPaid = s.dataset.paid === '1';
+    const nextStatus = s.value;
+    if (!isPaid && nextStatus !== 'cancelled') {
+      alert('Payment-first rule: Verify payment as PAID before moving order to ' + nextStatus + '.');
+      renderPage(page);
+      return;
+    }
+    try {
+      await post('/orders/' + s.dataset.id + '/status', { status: nextStatus }, 'PATCH');
+      renderPage(page);
+    } catch (e) {
+      alert(e.message);
+      renderPage(page);
+    }
   });
+
+  document.querySelectorAll('.verify').forEach(b => b.onclick = async () => {
+    if (!confirm('Confirm you have independently verified the payment?')) return;
+    try {
+      await post('/orders/' + b.dataset.id + '/payment', { payment_status: 'paid' }, 'PATCH');
+      renderPage(page);
+    } catch (e) {
+      alert(e.message);
+    }
+  });
+
+  document.querySelectorAll('.track-row-btn').forEach(b => b.onclick = async () => {
+    try {
+      const rows = await api('/orders');
+      const found = rows.find(x => String(x.id) === String(b.dataset.id));
+      if (found) renderOrderStatus($('#dashboard'), 'online', found);
+    } catch (e) {
+      alert(e.message);
+    }
+  });
+
   document.querySelectorAll('.receipt-row-btn').forEach(b => b.onclick = async () => {
-    const rows = await api('/orders');
-    const found = rows.find(x => String(x.id) === String(b.dataset.id));
-    if (found) renderReceipt($('#dashboard'), 'online', found);
+    try {
+      const rows = await api('/orders');
+      const found = rows.find(x => String(x.id) === String(b.dataset.id));
+      if (found) renderReceipt($('#dashboard'), 'online', found);
+    } catch (e) {
+      alert(e.message);
+    }
   });
 }
 
@@ -941,7 +1122,7 @@ async function renderPage(page) {
       root.innerHTML = '<div id="cartArea"></div>';
       showCart('online');
     }
-    else if (page === 'Settings' && currentUser.role === 'customer') {
+    else if (page === 'Settings' && currentUser?.role === 'customer') {
       const savedProfile = JSON.parse(localStorage.getItem('ichigo_profile') || '{}');
       const prefs = JSON.parse(localStorage.getItem('ichigo_prefs') || '{"theme":"Gold & Dark","dateFmt":"MM/DD/YYYY hh:mm A","notifs":true}');
 
@@ -1006,7 +1187,8 @@ async function renderPage(page) {
               <select id="settingsPaySelect" style="max-width:200px;">
                 <option value="GCash"${(savedProfile.payMethod || 'GCash') === 'GCash' ? ' selected' : ''}>GCash</option>
                 <option value="Maya"${savedProfile.payMethod === 'Maya' ? ' selected' : ''}>Maya</option>
-                <option value="Cash"${savedProfile.payMethod === 'Cash' ? ' selected' : ''}>Cash on Delivery</option>
+                <option value="QRPh"${savedProfile.payMethod === 'QRPh' ? ' selected' : ''}>QRPh</option>
+                <option value="Cash"${savedProfile.payMethod === 'Cash' ? ' selected' : ''}>Cash</option>
               </select>
             </div>
           </div>
@@ -1153,7 +1335,7 @@ async function renderPage(page) {
 
       root.innerHTML = `
         ${panel('Daily Sales Report · 7-Day Chart & Breakdown', `
-          <p class="muted" style="margin:0 0 10px;">Paid sales performance across the last 7 days. Mark/verify orders as <b>paid</b> to update revenue bars.</p>
+          <p class="muted" style="margin:0 0 10px;">Paid sales performance across the last 7 days. Verify orders as <b>paid</b> to update revenue bars.</p>
           ${renderBarChartSvg(salesSeries, { height: 225, color: '#d97706', accent: '#fde047', formatVal: v => '₱' + Math.round(v) })}
           <div class="report-bars" style="margin-top:14px;">
             ${salesSeries.map(r => `
@@ -1189,13 +1371,14 @@ async function renderPage(page) {
     }
     else if (page === 'Menu' || page === 'POS') {
       const ps = await api('/products');
-      const isCust = page === 'Menu' && currentUser?.role === 'customer';
+      const isGuest = !currentUser || !token;
+      const isCust = page === 'Menu' && (!currentUser || currentUser?.role === 'customer');
       const cats = [...new Set(ps.map(p => p.category || 'Milk Tea'))];
       const bestSellers = ps.slice(0, 3);
 
       const card = p => `<article class="product-card"><div class="product-thumb-wrap"><img src="${esc(p.image_url || '')}" alt="${esc(p.name)}" onerror="this.style.display='none'"><span class="ichigo-img-badge">ICHIGO</span></div><div class="product-info"><h3>${esc(p.name)}</h3><p>${esc(p.description || p.category)}</p><div class="product-actions"><span class="price">${money(p.price)}</span><button type="button" class="small-btn choose-drink" data-id="${p.id}">Customize</button></div></div></article>`;
 
-      root.innerHTML = `<div class="section-head"><h2>${page === 'POS' ? 'Counter menu' : 'MENU CATALOG · Fresh Milk Tea in Catarman!'}</h2><span class="muted">Order your favorite drinks now</span></div>
+      root.innerHTML = `<div class="section-head"><h2>${page === 'POS' ? 'Counter menu' : 'MENU CATALOG · Fresh Milk Tea in Catarman!'}</h2><span class="muted">${isGuest ? 'Browse & customize first · Sign in at checkout' : 'Order your favorite drinks now'}</span></div>
       <label class="menu-search">Search drinks<div class="search-box-wrap"><span class="search-box-icon">🔍</span><input id="menuSearch" type="search" placeholder="Search milk tea, matcha, mango, ube, tropical..."></div></label>
       ${isCust && bestSellers.length ? `<section class="menu-category"><div class="section-head"><h2>BEST SELLER</h2><span class="muted">Popular picks</span></div><div class="product-rail">${bestSellers.map(card).join('')}</div></section>` : ''}
       ${cats.map(c => `<section class="menu-category"><div class="section-head"><h2>${esc(c)}</h2><span class="muted">${ps.filter(p => (p.category || 'Milk Tea') === c).length} drinks</span></div><div class="product-rail">${ps.filter(p => (p.category || 'Milk Tea') === c).map(card).join('')}</div></section>`).join('')}
@@ -1212,6 +1395,7 @@ async function renderPage(page) {
     }
     else if (page === 'Reviews') {
       const rows = await api('/reviews');
+      const isLoggedInCustomer = Boolean(token && currentUser && currentUser.role === 'customer');
       const avg = rows.length ? (rows.reduce((s, r) => s + Number(r.rating || 5), 0) / rows.length).toFixed(1) : '4.5';
       const counts = [5, 4, 3, 2, 1].map(star => ({
         star,
@@ -1224,9 +1408,32 @@ async function renderPage(page) {
         }).join('')}
       </div>`;
 
-      root.innerHTML = panel(`Ratings and reviews · ${avg} ★ (${rows.length})`, `${breakdownHtml}<form id="reviewForm" class="form-grid"><label>Rating<select name="rating"><option value="5">★★★★★ · Excellent</option><option value="4">★★★★☆ · Good</option><option value="3">★★★☆☆ · Okay</option><option value="2">★★☆☆☆ · Fair</option><option value="1">★☆☆☆☆ · Poor</option></select></label><label>Order ID (optional)<input name="order_id" type="number" min="1" placeholder="Order number"></label><label class="wide">Write your review here<textarea name="review_text" rows="3" maxlength="1000" placeholder="Tell us about your order..."></textarea></label><button class="primary">Submit review</button></form>`) +
+      const reviewFormHtml = isLoggedInCustomer
+        ? `<form id="reviewForm" class="form-grid"><label>Rating<select name="rating"><option value="5">★★★★★ · Excellent</option><option value="4">★★★★☆ · Good</option><option value="3">★★★☆☆ · Okay</option><option value="2">★★☆☆☆ · Fair</option><option value="1">★☆☆☆☆ · Poor</option></select></label><label>Order ID (optional)<input name="order_id" type="number" min="1" placeholder="Order number"></label><label class="wide">Write your review here<textarea name="review_text" rows="3" maxlength="1000" placeholder="Tell us about your order..."></textarea></label><button class="primary">Submit review</button></form>`
+        : `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;"><p class="muted" style="margin:0;">Sign in with a customer account to submit a review.</p><button type="button" class="primary" id="signInToReviewBtn">Sign In to Review</button></div>`;
+
+      root.innerHTML = panel(`Ratings and reviews · ${avg} ★ (${rows.length})`, `${breakdownHtml}${reviewFormHtml}`) +
         panel('Customer reviews', rows.length ? rows.map(r => `<div class="review-row" style="padding:12px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><b>${esc(r.customer_name || 'Customer')}</b> <span class="price">${'★'.repeat(Number(r.rating || 5))}${'☆'.repeat(5 - Number(r.rating || 5))}</span><p style="margin:6px 0;">${esc(r.review_text || '')}</p><small class="muted">${new Date(r.created_at).toLocaleDateString()}</small></div>`).join('') : '<p class="muted">No reviews yet. Be the first to share your experience.</p>');
-      $('#reviewForm').onsubmit = async e => { e.preventDefault(); try { const f = Object.fromEntries(new FormData(e.target)); await post('/reviews', { ...f, rating: Number(f.rating), order_id: f.order_id ? Number(f.order_id) : null }); alert('Thank you for your review!'); renderPage('Reviews'); } catch (x) { alert(x.message); } };
+
+      const signInReviewBtn = $('#signInToReviewBtn');
+      if (signInReviewBtn) {
+        signInReviewBtn.onclick = () => {
+          pendingAfterLogin = 'review';
+          showLoginScreen('Please sign in to post a product review.');
+        };
+      }
+      const revForm = $('#reviewForm');
+      if (revForm) revForm.onsubmit = async e => {
+        e.preventDefault();
+        try {
+          const f = Object.fromEntries(new FormData(e.target));
+          await post('/reviews', { ...f, rating: Number(f.rating), order_id: f.order_id ? Number(f.order_id) : null });
+          alert('Thank you for your review!');
+          renderPage('Reviews');
+        } catch (x) {
+          alert(x.message);
+        }
+      };
     }
     else if (page === 'Profile') {
       const u = currentUser || { name: 'Customer', role: 'customer', email: '' };
@@ -1277,7 +1484,8 @@ async function renderPage(page) {
                 <select id="profPayMethod" style="margin-top:4px;">
                   <option value="GCash"${payMethod === 'GCash' ? ' selected' : ''}>GCash</option>
                   <option value="Maya"${payMethod === 'Maya' ? ' selected' : ''}>Maya</option>
-                  <option value="Cash"${payMethod === 'Cash' ? ' selected' : ''}>Cash on Delivery</option>
+                  <option value="QRPh"${payMethod === 'QRPh' ? ' selected' : ''}>QRPh</option>
+                  <option value="Cash"${payMethod === 'Cash' ? ' selected' : ''}>Cash</option>
                 </select>
               </div>
             </div>
@@ -1439,9 +1647,10 @@ async function renderPage(page) {
     else root.innerHTML = '<div class="empty">Section not available yet.</div>';
     bindOrderActions(page);
   } catch (e) {
-    root.innerHTML = `<div class="empty">${esc(e.message)}<br><br>Check that your Supabase connection and database tables are configured.</div>`;
+    root.innerHTML = `<div class="empty">${esc(e.message)}<br><br>Check that your backend API and database tables are configured.</div>`;
   }
 }
 
 if (token && currentUser) showApp();
-else showLoginScreen();
+else if (isAdminPortalContext()) showLoginScreen('Sign in with an administrator account to access the Admin Portal.');
+else showGuestStorefront('Menu');

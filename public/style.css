@@ -1314,3 +1314,93 @@ button:hover,
         background-position: center;
     }
 }
+
+/* Base responsive reset */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  overflow-x: hidden;
+  -webkit-text-size-adjust: 100%;
+}
+
+img, svg {
+  max-width: 100%;
+  height: auto;
+}
+
+/* Touch-friendly tap targets & prevent iOS auto-zoom on inputs */
+button, .nav-btn, .small-btn, .primary, input, select, textarea {
+  min-height: 44px;
+  font-size: 16px;
+}
+
+/* Navigation: horizontal scroll on mobile, clean flex/sidebar on desktop */
+#portalNav {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  padding-bottom: 4px;
+}
+#portalNav::-webkit-scrollbar {
+  display: none;
+}
+#portalNav .nav-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* Product grid: 1-2 columns on mobile, auto-fill on desktop */
+.product-rail {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(165px, 1fr));
+  gap: 12px;
+}
+
+/* Stat cards & forms */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 12px;
+}
+
+.form-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+/* Horizontal scroll wrapper for wide admin/order tables on mobile */
+.table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.data-table {
+  width: 100%;
+  min-width: 640px;
+  border-collapse: collapse;
+}
+
+/* Desktop breakpoint */
+@media (min-width: 768px) {
+  .product-rail {
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 16px;
+  }
+
+  .form-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .form-grid .wide {
+    grid-column: 1 / -1;
+  }
+}

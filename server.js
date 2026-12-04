@@ -30,7 +30,9 @@ function auth(req, res, next) {
 }
 
 function allow(...roles) {
-  return (req, res, next) => roles.includes(req.user.role) ? next() : res.status(403).json({ message: 'You do not have permission to access this feature.' });
+  return (req, res, next) => roles.includes(req.user.role)
+    ? next()
+    : res.status(403).json({ message: 'You do not have permission to access this feature.' });
 }
 
 async function publishEvent(topic, userId, orderId, payload) {
@@ -140,8 +142,24 @@ app.post('/api/products', auth, allow('admin'), async (req, res) => {
 
 app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => {
   try {
-    const { fulfillment = 'pickup', customer_name, customer_phone, delivery_address, items, payment_method = 'cash', proof_image } = req.body;
-    if (!customer_name || !Array.isArray(items) || !items.length) return res.status(400).json({ message: 'Customer name and at least one item are required.' });
+    const {
+      fulfillment = 'pickup',
+      customer_name,
+      customer_phone,
+      delivery_address,
+      items,
+      payment_method = 'cash',
+      payment_reference,
+      proof_image
+    } = req.body;
+
+    if (!customer_name || !Array.isArray(items) || !items.length) {
+      return res.status(400).json({ message: 'Customer name and at least one item are required.' });
+    }
+    const cleanFulfillment = fulfillment === 'delivery' ? 'delivery' : 'pickup';
+    if (cleanFulfillment === 'delivery' && !String(delivery_address || '').trim()) {
+      return res.status(400).json({ message: 'Complete delivery address is required for delivery orders.' });
+    }
 
     const productIds = [...new Set(items.map(i => Number(i.product_id)).filter(Boolean))];
     const { data: products, error: prodErr } = await supabase
@@ -167,7 +185,7 @@ app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => 
         quantity: qty,
         size: item.size || 'Small',
         sugar: item.sugar || '100%',
-        ice: item.ice || 'No Ice',
+        ice: item.ice || 'Regular',
         toppings: Array.isArray(item.toppings) ? item.toppings : [],
         unit_price: unit
       });
@@ -176,7 +194,8 @@ app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => 
     const total = subtotal;
     const method = String(payment_method).toLowerCase();
     const online = ['gcash', 'maya', 'qrph', 'online_banking'].includes(method);
-    const paymentStatus = online ? (proof_image ? 'for_verification' : 'pending') : 'pending';
+    const hasProof = Boolean(String(payment_reference || '').trim() || proof_image);
+    const paymentStatus = online ? (hasProof ? 'for_verification' : 'pending') : 'pending';
     const code = 'ICH-' + Date.now().toString().slice(-9);
 
     const { data: orderData, error: orderErr } = await supabase
@@ -185,7 +204,7 @@ app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => 
         order_code: code,
         user_id: req.user.id,
         source: req.user.role === 'cashier' ? 'pos' : 'online',
-        fulfillment: fulfillment === 'delivery' ? 'delivery' : 'pickup',
+        fulfillment: cleanFulfillment,
         customer_name,
         customer_phone: customer_phone || '',
         delivery_address: delivery_address || '',
@@ -194,14 +213,27 @@ app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => 
         total,
         payment_method: method,
         payment_status: paymentStatus,
-        proof_image: proof_image || null
+        proof_image: proof_image || (String(payment_reference || '').trim() || null)
       })
       .select()
       .single();
 
     if (orderErr) throw orderErr;
-    await publishEvent('order.created', req.user.id, orderData.id, { orderCode: code, total, paymentStatus, fulfillment });
-    res.status(201).json({ message: 'Order received.', orderId: orderData.id, orderCode: code, total, paymentStatus });
+    await publishEvent('order.created', req.user.id, orderData.id, {
+      orderCode: code,
+      total,
+      paymentStatus,
+      fulfillment: cleanFulfillment
+    });
+    res.status(201).json({
+      message: 'Order received.',
+      orderId: orderData.id,
+      orderCode: code,
+      subtotal,
+      total,
+      paymentStatus,
+      orderStatus: 'placed'
+    });
   } catch (e) {
     console.error(e);
     res.status(500).json({ message: 'Could not place order.' });
@@ -493,15 +525,24 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'cashier', 'rider'), as
   }
 
   try {
-    const { data, error } = await supabase
+    const { data: existing, error: findErr } = await supabase
       .from('orders')
-      .update({ order_status: status })
+      .select('id, user_id, order_code, payment_status')
       .eq('id', req.params.id)
-      .select('user_id, order_code')
       .single();
 
-    if (error || !data) return res.status(404).json({ message: 'Order not found.' });
-    await publishEvent('order.status.updated', data.user_id, Number(req.params.id), { orderCode: data.order_code, status });
+    if (findErr || !existing) return res.status(404).json({ message: 'Order not found.' });
+    if (status !== 'cancelled' && existing.payment_status !== 'paid') {
+      return res.status(400).json({ message: 'Payment-first rule: Verify payment as paid before updating order progress.' });
+    }
+
+    const { error } = await supabase
+      .from('orders')
+      .update({ order_status: status })
+      .eq('id', req.params.id);
+
+    if (error) throw error;
+    await publishEvent('order.status.updated', existing.user_id, Number(req.params.id), { orderCode: existing.order_code, status });
     res.json({ message: 'Order status updated.' });
   } catch (e) {
     res.status(500).json({ message: 'Could not update order.' });
@@ -687,7 +728,8 @@ app.get('/api/inventory/movements', auth, allow('admin'), async (req, res) => {
   }
 });
 
-app.get('/api/reviews', auth, async (req, res) => {
+// Public read so guests/customers can browse reviews before signing in
+app.get('/api/reviews', async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('product_reviews')
