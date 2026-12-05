@@ -157,8 +157,37 @@ app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => 
       return res.status(400).json({ message: 'Customer name and at least one item are required.' });
     }
     const cleanFulfillment = fulfillment === 'delivery' ? 'delivery' : 'pickup';
-    if (cleanFulfillment === 'delivery' && !String(delivery_address || '').trim()) {
+    const cleanPhone = String(customer_phone || '').trim();
+    const cleanAddress = String(delivery_address || '').trim();
+    const cleanRef = String(payment_reference || '').trim();
+
+    if (cleanFulfillment === 'delivery' && !cleanAddress) {
       return res.status(400).json({ message: 'Complete delivery address is required for delivery orders.' });
+    }
+
+    const rawMethod = String(payment_method || 'cash').trim().toLowerCase();
+    const method = ['cash', 'cod', 'cash_on_delivery'].includes(rawMethod) ? 'cod' : rawMethod;
+    const allowedMethods = ['gcash', 'maya', 'cod', 'qrph', 'online_banking'];
+    if (!allowedMethods.includes(method)) {
+      return res.status(400).json({ message: 'Unsupported payment method.' });
+    }
+
+    const online = ['gcash', 'maya', 'qrph', 'online_banking'].includes(method);
+    const hasProof = Boolean(cleanRef.length >= 4 || proof_image);
+
+    if (online && !hasProof) {
+      return res.status(400).json({
+        message: `A valid ${method.toUpperCase()} reference number or proof is required for payment-first verification.`
+      });
+    }
+
+    if (method === 'cod') {
+      if (!cleanPhone || cleanPhone.length < 10) {
+        return res.status(400).json({ message: 'An active mobile number is required for Cash on Delivery.' });
+      }
+      if (!cleanAddress || cleanAddress.length < 6) {
+        return res.status(400).json({ message: 'Complete delivery address and landmark are required for Cash on Delivery.' });
+      }
     }
 
     const productIds = [...new Set(items.map(i => Number(i.product_id)).filter(Boolean))];
@@ -192,10 +221,8 @@ app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => 
     }
 
     const total = subtotal;
-    const method = String(payment_method).toLowerCase();
-    const online = ['gcash', 'maya', 'qrph', 'online_banking'].includes(method);
-    const hasProof = Boolean(String(payment_reference || '').trim() || proof_image);
-    const paymentStatus = online ? (hasProof ? 'for_verification' : 'pending') : 'pending';
+    const paymentStatus = online ? 'for_verification' : 'pending';
+const initialOrderStatus = online ? 'placed' : 'pending_confirmation';
     const code = 'ICH-' + Date.now().toString().slice(-9);
 
     const { data: orderData, error: orderErr } = await supabase
@@ -205,15 +232,16 @@ app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => 
         user_id: req.user.id,
         source: req.user.role === 'cashier' ? 'pos' : 'online',
         fulfillment: cleanFulfillment,
-        customer_name,
-        customer_phone: customer_phone || '',
-        delivery_address: delivery_address || '',
+        customer_name: String(customer_name).trim(),
+        customer_phone: cleanPhone,
+        delivery_address: cleanAddress,
         items_json: safeItems,
         subtotal,
         total,
         payment_method: method,
         payment_status: paymentStatus,
-        proof_image: proof_image || (String(payment_reference || '').trim() || null)
+        order_status: initialOrderStatus,
+        proof_image: proof_image || (cleanRef || null)
       })
       .select()
       .single();
@@ -222,21 +250,29 @@ app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => 
     await publishEvent('order.created', req.user.id, orderData.id, {
       orderCode: code,
       total,
+      paymentMethod: method,
       paymentStatus,
+      orderStatus: initialOrderStatus,
       fulfillment: cleanFulfillment
     });
     res.status(201).json({
-      message: 'Order received.',
+      message: online
+        ? 'Order received. Payment proof is queued for verification.'
+        : 'COD order received. Awaiting confirmation before preparation.',
       orderId: orderData.id,
       orderCode: code,
       subtotal,
       total,
+      paymentMethod: method,
       paymentStatus,
-      orderStatus: 'placed'
+      orderStatus: initialOrderStatus
     });
-  } catch (e) {
-    console.error(e);
-    res.status(500).json({ message: 'Could not place order.' });
+ } catch (e) {
+    console.error('POST /api/orders error:', e);
+    res.status(500).json({
+      message: 'Could not place order.',
+      error: e?.message || e?.details || String(e)
+    });
   }
 });
 
@@ -465,7 +501,7 @@ app.get('/api/rider/available', auth, allow('rider'), async (req, res) => {
       .select('*')
       .eq('fulfillment', 'delivery')
       .is('rider_id', null)
-      .in('order_status', ['placed', 'confirmed', 'ready'])
+      .in('order_status', ['placed', 'pending_confirmation', 'confirmed', 'ready'])
       .order('created_at', { ascending: true });
     if (error) throw error;
     res.json(data);
@@ -514,7 +550,7 @@ app.post('/api/rider/notify/:id', auth, allow('rider'), async (req, res) => {
 });
 
 app.patch('/api/orders/:id/status', auth, allow('admin', 'cashier', 'rider'), async (req, res) => {
-  const allowed = ['confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'];
+  const allowed = ['pending_confirmation', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'];
   const status = req.body.status;
   if (!allowed.includes(status)) return res.status(400).json({ message: 'Invalid order status.' });
 
@@ -527,13 +563,18 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'cashier', 'rider'), as
   try {
     const { data: existing, error: findErr } = await supabase
       .from('orders')
-      .select('id, user_id, order_code, payment_status')
+      .select('id, user_id, order_code, payment_method, payment_status')
       .eq('id', req.params.id)
       .single();
 
     if (findErr || !existing) return res.status(404).json({ message: 'Order not found.' });
-    if (status !== 'cancelled' && existing.payment_status !== 'paid') {
-      return res.status(400).json({ message: 'Payment-first rule: Verify payment as paid before updating order progress.' });
+
+    const isCod = ['cod', 'cash'].includes(String(existing.payment_method || '').toLowerCase());
+    if (status !== 'cancelled' && !isCod && existing.payment_status !== 'paid') {
+      return res.status(400).json({ message: 'Payment-first rule: Verify online payment as paid before updating order progress.' });
+    }
+    if (status === 'delivered' && isCod && existing.payment_status !== 'paid') {
+      return res.status(400).json({ message: 'COD rule: Mark payment as paid/collected upon delivery completion.' });
     }
 
     const { error } = await supabase
@@ -549,19 +590,32 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'cashier', 'rider'), as
   }
 });
 
-app.patch('/api/orders/:id/payment', auth, allow('admin', 'cashier'), async (req, res) => {
+app.patch('/api/orders/:id/payment', auth, allow('admin', 'cashier', 'rider'), async (req, res) => {
   const status = req.body.payment_status;
   if (!['paid', 'failed', 'for_verification', 'pending'].includes(status)) return res.status(400).json({ message: 'Invalid payment status.' });
   try {
-    const { data, error } = await supabase
+    const { data: existing, error: findErr } = await supabase
       .from('orders')
-      .update({ payment_status: status })
+      .select('id, user_id, order_code, payment_method, rider_id')
       .eq('id', req.params.id)
-      .select('user_id, order_code')
       .single();
 
-    if (error || !data) return res.status(404).json({ message: 'Order not found.' });
-    await publishEvent('payment.status.updated', data.user_id, Number(req.params.id), { orderCode: data.order_code, payment_status: status });
+    if (findErr || !existing) return res.status(404).json({ message: 'Order not found.' });
+
+    const isCod = ['cod', 'cash'].includes(String(existing.payment_method || '').toLowerCase());
+    if (req.user.role === 'rider') {
+      if (!isCod || Number(existing.rider_id) !== Number(req.user.id)) {
+        return res.status(403).json({ message: 'Riders can only update payment status for their assigned COD deliveries.' });
+      }
+    }
+
+    const { error } = await supabase
+      .from('orders')
+      .update({ payment_status: status })
+      .eq('id', req.params.id);
+
+    if (error) throw error;
+    await publishEvent('payment.status.updated', existing.user_id, Number(req.params.id), { orderCode: existing.order_code, payment_status: status });
     res.json({ message: 'Payment status updated.' });
   } catch (e) {
     res.status(500).json({ message: 'Could not update payment.' });
@@ -769,7 +823,7 @@ app.get('/api/admin/summary', auth, allow('admin'), async (req, res) => {
     const { data: paidOrders } = await supabase.from('orders').select('total').eq('payment_status', 'paid');
     const revenue = paidOrders ? paidOrders.reduce((sum, o) => sum + Number(o.total || 0), 0) : 0;
 
-    const { count: pending } = await supabase.from('orders').select('*', { count: 'exact', head: true }).in('order_status', ['placed', 'confirmed', 'preparing']);
+    const { count: pending } = await supabase.from('orders').select('*', { count: 'exact', head: true }).in('order_status', ['placed', 'pending_confirmation', 'confirmed', 'preparing']);
     const { count: products } = await supabase.from('products').select('*', { count: 'exact', head: true }).eq('available', true);
 
     res.json({

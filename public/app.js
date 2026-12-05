@@ -62,7 +62,7 @@ const NAV_ICONS = {
 function navLabelWithIcon(label) {
   const ico = NAV_ICONS[label] || '';
   const totalQty = cart.reduce((s, x) => s + Number(x.quantity || 1), 0);
-  const badge = label === 'Cart' && totalQty > 0
+  const badge = label === 'Cart'
     ? ` <span class="role-chip" style="margin-left:auto;padding:2px 7px;">${totalQty}</span>`
     : '';
   return `${ico}<span>${esc(label)}</span>${badge}`;
@@ -101,6 +101,7 @@ function hidePublicAdminRoleButtons() {
 }
 
 function showLoginScreen(reasonMsg = '') {
+  document.body.classList.remove('storefront-mode');
   $('#appView').hidden = true;
   $('#authView').hidden = false;
   $('#logoutBtn').hidden = true;
@@ -114,10 +115,10 @@ function showLoginScreen(reasonMsg = '') {
   if (authBox && !document.getElementById('ichigoLoginHero')) {
     const hero = document.createElement('div');
     hero.id = 'ichigoLoginHero';
-    hero.style.cssText = 'text-align:center;margin-bottom:14px;';
+    hero.className = 'login-brand';
     hero.innerHTML = `
-      <div style="font-family:Georgia,'Times New Roman',serif;font-style:italic;font-weight:800;font-size:2.3rem;line-height:1.05;color:#fbbf24;text-shadow:0 4px 18px rgba(245,158,11,0.35);">Ichigo</div>
-      <div style="font-size:0.86rem;letter-spacing:0.06em;color:#fde68a;margin-top:4px;">Milk Tea • Good Vibes • Great Taste ♡</div>
+      <img src="/ichigo-logo.png" alt="ICHIGO Ordering System Logo">
+      <div><strong>ICHIGO</strong><span>Milk Tea · Good Vibes · Great Taste</span></div>
     `;
     authBox.prepend(hero);
   }
@@ -295,6 +296,7 @@ function setCustomerNav(pageName) {
 }
 
 function showGuestStorefront(initialPage = 'Menu') {
+  document.body.classList.add('storefront-mode');
   $('#authView').hidden = true;
   $('#appView').hidden = false;
   $('#logoutBtn').hidden = true;
@@ -302,7 +304,7 @@ function showGuestStorefront(initialPage = 'Menu') {
   $('#welcome').textContent = 'Guest Mode · Browse first, sign in to checkout';
   $('#roleChip').textContent = 'GUEST';
   $('#portalTitle').textContent = 'ICHIGO';
-  $('#portalSubtitle').textContent = 'Fresh Milk Tea in Catarman! Browse our menu and customize your drink before signing in.';
+  $('#portalSubtitle').textContent = 'Fresh Milk Tea in Catarman! Tap any drink card to customize before signing in.';
   $('#portalLabel').textContent = 'ICHIGO STOREFRONT';
 
   const navItems = pageSets.guest;
@@ -328,6 +330,7 @@ function showApp() {
   }
 
   if (currentUser.role === 'admin' && !isAdminPortalContext()) {
+    document.body.classList.remove('storefront-mode');
     $('#authView').hidden = true;
     $('#appView').hidden = false;
     $('#logoutBtn').hidden = false;
@@ -349,6 +352,7 @@ function showApp() {
   }
 
   const role = pageSets[currentUser.role] ? currentUser.role : 'customer';
+  document.body.classList.toggle('storefront-mode', role === 'customer');
   const navItems = pageSets[role];
   $('#authView').hidden = true;
   $('#appView').hidden = false;
@@ -359,7 +363,7 @@ function showApp() {
   const titles = {
     admin: ['Admin Portal', 'Manage your milk tea business.'],
     cashier: ['Cashier / POS', 'Counter sales, checkout and fulfillment.'],
-    customer: ['ICHIGO', 'Fresh Milk Tea in Catarman! Order your favorite drinks now.'],
+    customer: ['ICHIGO', 'Fresh Milk Tea in Catarman! Tap any drink card to customize & order.'],
     rider: ['Rider Portal', 'Manage your delivery assignments.']
   };
   $('#portalTitle').textContent = titles[role][0];
@@ -464,105 +468,425 @@ const TOPPINGS = [
 const SUGARS = ['10%', '30%', '60%', '85%', '100%'];
 const ICES = ['No Ice', 'Less Ice', 'Regular'];
 
+function normalizeCheckoutMethod(rawVal) {
+  const v = String(rawVal || '').trim().toLowerCase();
+  if (v === 'maya' || v.includes('maya')) return 'maya';
+  if (v === 'qrph' || v.includes('qrph') || v.includes('qr')) return 'qrph';
+  if (v === 'cod' || v.includes('cash') || v.includes('delivery')) return 'cod';
+  if (v === 'gcash' || v.includes('gcash')) return 'gcash';
+  return 'gcash';
+}
+
+function buildQrDataUrl(labelText, accentColor = '#0f172a') {
+  const safeLabel = String(labelText || 'ICHIGO PAY')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(accentColor) ? accentColor : '#0f172a';
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="132" height="132" viewBox="0 0 132 132">
+    <rect width="132" height="132" rx="14" fill="#ffffff"/>
+    <rect x="6" y="6" width="120" height="120" rx="11" fill="none" stroke="#cbd5e1" stroke-width="1.5"/>
+
+    <rect x="16" y="16" width="30" height="30" rx="5" fill="#0f172a"/>
+    <rect x="21" y="21" width="20" height="20" rx="3" fill="#ffffff"/>
+    <rect x="26" y="26" width="10" height="10" rx="1.5" fill="${safeColor}"/>
+
+    <rect x="86" y="16" width="30" height="30" rx="5" fill="#0f172a"/>
+    <rect x="91" y="21" width="20" height="20" rx="3" fill="#ffffff"/>
+    <rect x="96" y="26" width="10" height="10" rx="1.5" fill="${safeColor}"/>
+
+    <rect x="16" y="74" width="30" height="30" rx="5" fill="#0f172a"/>
+    <rect x="21" y="79" width="20" height="20" rx="3" fill="#ffffff"/>
+    <rect x="26" y="84" width="10" height="10" rx="1.5" fill="${safeColor}"/>
+
+    <rect x="54" y="20" width="8" height="8" rx="2" fill="#0f172a"/>
+    <rect x="68" y="20" width="8" height="8" rx="2" fill="#0f172a"/>
+    <rect x="54" y="34" width="14" height="8" rx="2" fill="#0f172a"/>
+
+    <rect x="20" y="54" width="12" height="8" rx="2" fill="#0f172a"/>
+    <rect x="38" y="54" width="14" height="8" rx="2" fill="#0f172a"/>
+    <rect x="58" y="54" width="16" height="8" rx="2" fill="#0f172a"/>
+    <rect x="80" y="54" width="14" height="8" rx="2" fill="#0f172a"/>
+    <rect x="100" y="54" width="12" height="8" rx="2" fill="#0f172a"/>
+
+    <rect x="56" y="74" width="12" height="10" rx="2" fill="#0f172a"/>
+    <rect x="74" y="74" width="18" height="8" rx="2" fill="#0f172a"/>
+    <rect x="98" y="74" width="14" height="10" rx="2" fill="#0f172a"/>
+
+    <rect x="56" y="90" width="16" height="10" rx="2" fill="#0f172a"/>
+    <rect x="78" y="90" width="14" height="10" rx="2" fill="#0f172a"/>
+    <rect x="98" y="90" width="14" height="10" rx="2" fill="#0f172a"/>
+
+    <rect x="16" y="109" width="100" height="13" rx="6" fill="#f1f5f9"/>
+    <text x="66" y="118.5" text-anchor="middle" font-size="8" font-family="Arial, sans-serif" font-weight="700" fill="#0f172a">${safeLabel}</text>
+  </svg>`;
+  return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+}
+
+function buildPaymentCardByMethod(totalAmount, methodKey) {
+  const formattedAmt = money(totalAmount);
+  const receiverNum = '09358448324';
+  const receiverName = 'ICHIGO';
+
+  if (methodKey === 'cod') {
+    return `
+      <div id="paymentMethodCard" style="margin:12px 0;padding:14px 16px;border-radius:12px;background:rgba(255,255,255,0.03);border:1px solid rgba(251,191,36,0.35);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;">
+          <b style="color:#fbbf24;">Cash on Delivery (COD)</b>
+          <span class="role-chip">COD ONLY</span>
+        </div>
+        <div style="font-size:0.92rem;margin-bottom:4px;"><b>COD Amount to Collect:</b> <span class="price">${formattedAmt}</span></div>
+        <p class="muted" style="margin:0;font-size:0.82rem;">Magbabayad ng cash sa rider pagdating ng order. Siguraduhing tama ang delivery address at active mobile number.</p>
+      </div>
+    `;
+  }
+
+  const walletConfig = {
+    gcash: {
+      heading: 'ICHIGO · GCash Payment',
+      badge: 'GCASH ONLY',
+      label: 'ICHIGO GCash Number',
+      color: '#38bdf8',
+      deepLink: 'gcash://',
+      fallbackUrl: 'https://www.gcash.com/',
+      cta: '↗ Open GCash App'
+    },
+    maya: {
+      heading: 'ICHIGO · Maya Payment',
+      badge: 'MAYA ONLY',
+      label: 'ICHIGO Maya Number',
+      color: '#4ade80',
+      deepLink: 'maya://',
+      fallbackUrl: 'https://www.maya.ph/',
+      cta: '↗ Open Maya App'
+    },
+    qrph: {
+      heading: 'ICHIGO · QRPh Payment',
+      badge: 'QRPH ONLY',
+      label: 'ICHIGO Mobile',
+      color: '#fbbf24',
+      deepLink: 'gcash://',
+      fallbackUrl: 'https://www.gcash.com/',
+      cta: '↗ Open Banking / E-Wallet App'
+    }
+  }[methodKey] || {
+    heading: 'ICHIGO · GCash Payment',
+    badge: 'GCASH ONLY',
+    label: 'ICHIGO GCash Number',
+    color: '#38bdf8',
+    deepLink: 'gcash://',
+    fallbackUrl: 'https://www.gcash.com/',
+    cta: '↗ Open GCash App'
+  };
+
+  const qrUrl = buildQrDataUrl(`${methodKey.toUpperCase()} · ${receiverNum}`, walletConfig.color);
+
+  return `
+    <div id="paymentMethodCard" style="margin:12px 0;padding:16px;border-radius:12px;background:rgba(255,255,255,0.03);border:1px solid ${walletConfig.color};">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        <b style="color:${walletConfig.color};font-size:1rem;">${walletConfig.heading}</b>
+        <span class="role-chip" style="border-color:${walletConfig.color};color:${walletConfig.color};">${walletConfig.badge}</span>
+      </div>
+
+      <div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;">
+        <div style="background:#ffffff;padding:6px;border-radius:12px;line-height:0;flex-shrink:0;box-shadow:0 6px 18px rgba(0,0,0,0.28);">
+          <img src="${qrUrl}" alt="ICHIGO ${esc(methodKey.toUpperCase())} QR Code" style="width:124px;height:124px;display:block;border-radius:10px;">
+        </div>
+
+        <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:8px;font-size:0.9rem;">
+          <div><span class="muted">Account Name:</span> <b>${esc(receiverName)}</b></div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="muted">${walletConfig.label}:</span>
+            <b style="color:#fde68a;">${receiverNum}</b>
+            <button type="button" class="small-btn" id="copyPayNumBtn" data-num="${receiverNum}">Copy Number</button>
+          </div>
+          <div><span class="muted">Amount to Pay:</span> <strong class="price">${formattedAmt}</strong></div>
+          <div style="padding-top:4px;">
+            <a href="${walletConfig.deepLink}" id="openPayAppLink" data-fallback="${walletConfig.fallbackUrl}" class="primary" style="text-decoration:none;padding:8px 14px;font-size:0.84rem;display:inline-flex;align-items:center;gap:6px;">
+              ${walletConfig.cta}
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <p class="muted" style="margin:12px 0 0;font-size:0.8rem;line-height:1.45;">
+        I-scan ang QR code o magpadala sa <b>${esc(receiverName)} (${receiverNum})</b> via <b>${methodKey.toUpperCase()}</b> ng eksaktong <b>${formattedAmt}</b>, pagkatapos ilagay ang <b>${methodKey.toUpperCase()} Reference #</b> sa ibaba para sa payment verification.
+      </p>
+    </div>
+  `;
+}
+
+function syncCheckoutPaymentUI(totalAmount = null) {
+  const allSelects = Array.from(document.querySelectorAll('#checkoutPayMethod'));
+  const methodSelect = allSelects.find(el => el.offsetParent !== null) || allSelects[allSelects.length - 1];
+  const form = methodSelect ? methodSelect.closest('form') : document.querySelector('#checkout');
+  if (!form || !methodSelect) return;
+
+  const refInput = form.querySelector('input[name="payment_reference"]');
+  const refLabel = refInput ? refInput.closest('label') : null;
+  const addrInput = form.querySelector('#checkoutAddress');
+  const phoneInput = form.querySelector('input[name="customer_phone"]');
+
+ const rawMethod = String(
+    methodSelect.value ||
+    methodSelect.selectedOptions?.[0]?.value ||
+    methodSelect.selectedOptions?.[0]?.textContent ||
+    'gcash'
+  ).trim().toLowerCase();
+
+  let methodKey = normalizeCheckoutMethod(rawMethod);
+  if (rawMethod === 'gcash' || rawMethod.includes('gcash')) methodKey = 'gcash';
+  else if (rawMethod === 'maya' || rawMethod.includes('maya')) methodKey = 'maya';
+  else if (rawMethod === 'qrph' || rawMethod.includes('qr')) methodKey = 'qrph';
+  else if (rawMethod === 'cod' || rawMethod.includes('cash') || rawMethod.includes('delivery')) methodKey = 'cod';
+
+  const isOnline = methodKey !== 'cod';
+
+  let computedTotal = totalAmount;
+  if (typeof computedTotal !== 'number' || Number.isNaN(computedTotal) || computedTotal <= 0) {
+    const summaryPrice = form.closest('#checkoutPanel')?.querySelector('b')?.parentElement?.querySelector('.price')?.textContent;
+    const parsed = Number(String(summaryPrice || '').replace(/[^0-9.]/g, ''));
+    computedTotal = parsed > 0
+      ? parsed
+      : cart.reduce((a, p) => a + Number(p.unitPrice ?? p.price ?? 0) * Number(p.quantity || 1), 0);
+  }
+
+  form.querySelectorAll('#gcashReceiverCard, #paymentMethodCard').forEach(el => el.remove());
+
+  const cardHtml = buildPaymentCardByMethod(computedTotal, methodKey);
+  const temp = document.createElement('div');
+  temp.innerHTML = cardHtml.trim();
+  const cardEl = temp.firstElementChild;
+
+  if (refLabel && refLabel.parentNode) {
+    refLabel.parentNode.insertBefore(cardEl, refLabel);
+  } else if (refInput && refInput.parentNode) {
+    refInput.parentNode.insertBefore(cardEl, refInput);
+  } else {
+    form.appendChild(cardEl);
+  }
+
+  if (refLabel && refInput) {
+    if (isOnline) {
+      refLabel.hidden = false;
+      refLabel.style.display = '';
+      refInput.required = true;
+      refInput.placeholder = `Required ${methodKey.toUpperCase()} Reference # (e.g. 1234567890123)`;
+    } else {
+      refInput.value = '';
+      refInput.required = false;
+      refLabel.hidden = true;
+      refLabel.style.display = 'none';
+    }
+  }
+
+  const copyBtn = form.querySelector('#copyPayNumBtn');
+  if (copyBtn) {
+    copyBtn.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(copyBtn.dataset.num);
+        copyBtn.textContent = 'Copied ✓';
+        setTimeout(() => { copyBtn.textContent = 'Copy Number'; }, 1600);
+      } catch {
+        alert('Number: ' + copyBtn.dataset.num);
+      }
+    };
+  }
+
+  const appLink = form.querySelector('#openPayAppLink');
+  if (appLink) {
+    appLink.onclick = () => {
+      const fallback = appLink.dataset.fallback;
+      setTimeout(() => {
+        if (document.hasFocus() && fallback) {
+          window.open(fallback, '_blank', 'noopener');
+        }
+      }, 900);
+    };
+  }
+
+  if (phoneInput) phoneInput.required = true;
+  if (addrInput) addrInput.required = methodKey === 'cod';
+}
 function customize(p, source) {
   if (!p) return;
   const area = $('#cartArea') || $('#dashboard');
-  let state = { size: 'Small', sizeExtra: 0, toppings: [], sugar: '100%', ice: 'Regular', qty: 1 };
-  const unitPrice = () => Number(p.price) + state.sizeExtra + state.toppings.reduce((s, t) => s + t.price, 0);
+  let state = {
+    size: 'Small',
+    sizeExtra: 0,
+    toppings: [],
+    sugar: '100%',
+    ice: 'Regular',
+    qty: 1
+  };
+
+  const unitPrice = () =>
+    Number(p.price || 0) +
+    Number(state.sizeExtra || 0) +
+    state.toppings.reduce((sum, t) => sum + Number(t.price || 0), 0);
 
   const draw = () => {
     const total = unitPrice() * state.qty;
-    area.innerHTML = `<section class="custom-box">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
-        <div style="display:flex;gap:12px;align-items:center;">
-          ${p.image_url ? `<img src="${esc(p.image_url)}" alt="${esc(p.name)}" style="width:64px;height:64px;border-radius:10px;object-fit:cover;border:1px solid var(--border);" onerror="this.style.display='none'">` : ''}
-          <div>
-            <h2 style="margin:0;">${esc(p.name)}</h2>
-            <p class="muted" style="margin:4px 0 0;">${esc(p.description || p.category)} · Base ${money(p.price)}</p>
+    area.innerHTML = `
+      <section class="custom-box" style="margin-top:16px;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">
+          <div style="display:flex;gap:12px;align-items:center;">
+            ${p.image_url ? `<img src="${esc(p.image_url)}" alt="${esc(p.name)}" style="width:64px;height:64px;border-radius:10px;object-fit:cover;border:1px solid var(--border);" onerror="this.style.display='none'">` : ''}
+            <div>
+              <h2 style="margin:0;">${esc(p.name)}</h2>
+              <p class="muted" style="margin:4px 0 0;">${esc(p.description || p.category || 'Milk Tea')} · Base ${money(p.price)}</p>
+            </div>
+          </div>
+          <button type="button" class="small-btn" id="closeCustomize">✕</button>
+        </div>
+
+        <div class="custom-banner">Customize your order</div>
+
+        <div>
+          <span class="custom-group-title">SIZES</span>
+          <div class="pill-row">
+            ${SIZES.map(s => `
+              <button type="button" class="small-btn opt-size ${state.size === s.label ? 'active' : ''}" data-size="${esc(s.label)}" data-extra="${s.extra}">
+                ${esc(s.label)}${s.extra ? ` (+${money(s.extra)})` : ''}
+              </button>
+            `).join('')}
           </div>
         </div>
-        <button type="button" class="small-btn" id="closeCustomize">✕</button>
-      </div>
 
-      <div class="custom-banner">Customize your order</div>
-
-      <div>
-        <span class="custom-group-title">SIZES</span>
-        <div class="pill-row">
-          ${SIZES.map(s => `<button type="button" class="small-btn opt-size ${state.size === s.label ? 'active' : ''}" data-size="${s.label}" data-extra="${s.extra}">${s.label}${s.extra ? ` (+${money(s.extra)})` : ''}</button>`).join('')}
+        <div>
+          <span class="custom-group-title">TOPPINGS</span>
+          <div class="pill-row">
+            ${TOPPINGS.map(t => {
+              const on = state.toppings.some(x => x.name === t.name);
+              return `
+                <button type="button" class="small-btn opt-topping ${on ? 'active' : ''}" data-topping="${esc(t.name)}" data-price="${t.price}">
+                  ${esc(t.name)} (+${money(t.price)})
+                </button>
+              `;
+            }).join('')}
+          </div>
         </div>
-      </div>
 
-      <div>
-        <span class="custom-group-title">TOPPINGS</span>
-        <div class="pill-row">
-          ${TOPPINGS.map(t => {
-            const on = state.toppings.some(x => x.name === t.name);
-            return `<button type="button" class="small-btn opt-topping ${on ? 'active' : ''}" data-topping="${esc(t.name)}" data-price="${t.price}">${esc(t.name)} (+${money(t.price)})</button>`;
-          }).join('')}
+        <div>
+          <span class="custom-group-title">SUGAR LEVEL</span>
+          <div class="pill-row">
+            ${SUGARS.map(sg => `
+              <button type="button" class="small-btn opt-sugar ${state.sugar === sg ? 'active' : ''}" data-sugar="${esc(sg)}">${esc(sg)}</button>
+            `).join('')}
+          </div>
         </div>
-      </div>
 
-      <div>
-        <span class="custom-group-title">SUGAR LEVEL</span>
-        <div class="pill-row">
-          ${SUGARS.map(sg => `<button type="button" class="small-btn opt-sugar ${state.sugar === sg ? 'active' : ''}" data-sugar="${sg}">${sg}</button>`).join('')}
+        <div>
+          <span class="custom-group-title">ICE LEVEL</span>
+          <div class="pill-row">
+            ${ICES.map(ic => `
+              <button type="button" class="small-btn opt-ice ${state.ice === ic ? 'active' : ''}" data-ice="${esc(ic)}">${esc(ic)}</button>
+            `).join('')}
+          </div>
         </div>
-      </div>
 
-      <div>
-        <span class="custom-group-title">ICE LEVEL</span>
-        <div class="pill-row">
-          ${ICES.map(ic => `<button type="button" class="small-btn opt-ice ${state.ice === ic ? 'active' : ''}" data-ice="${ic}">${ic}</button>`).join('')}
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;padding-top:12px;border-top:1px solid var(--border);">
+          <label style="display:flex;align-items:center;gap:8px;font-size:0.88rem;color:var(--text-muted);">
+            Qty <input id="customQty" type="number" min="1" max="50" value="${state.qty}" style="width:72px">
+          </label>
+          <div style="display:flex;align-items:center;gap:12px;">
+            <div><small class="muted" style="display:block;">Total</small><strong class="price" style="font-size:1.15rem;">${money(total)}</strong></div>
+            <button type="button" class="primary" id="addCustomized">Add to cart</button>
+          </div>
         </div>
-      </div>
+      </section>
+    `;
 
-      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;padding-top:10px;border-top:1px solid var(--border);">
-        <label style="display:flex;align-items:center;gap:8px;font-size:0.88rem;color:var(--text-muted);">
-          Qty <input id="customQty" type="number" min="1" max="50" value="${state.qty}" style="width:72px">
-        </label>
-        <div style="display:flex;align-items:center;gap:12px;">
-          <div><small class="muted" style="display:block;">Total</small><strong class="price" style="font-size:1.15rem;">${money(total)}</strong></div>
-          <button type="button" class="primary" id="addCustomized">Add to cart</button>
-        </div>
-      </div>
-    </section>`;
+    const closeBtn = $('#closeCustomize');
+    if (closeBtn) {
+      closeBtn.onclick = () => {
+        area.innerHTML = '';
+      };
+    }
 
-    $('#closeCustomize').onclick = () => cart.length ? showCart(source) : area.innerHTML = '';
-    area.querySelectorAll('.opt-size').forEach(b => b.onclick = () => { state.size = b.dataset.size; state.sizeExtra = Number(b.dataset.extra); draw(); });
-    area.querySelectorAll('.opt-topping').forEach(b => b.onclick = () => {
-      const name = b.dataset.topping, price = Number(b.dataset.price);
-      const idx = state.toppings.findIndex(x => x.name === name);
-      if (idx >= 0) state.toppings.splice(idx, 1);
-      else state.toppings.push({ name, price });
-      draw();
+    area.querySelectorAll('.opt-size').forEach(btn => {
+      btn.onclick = () => {
+        state.size = btn.dataset.size;
+        state.sizeExtra = Number(btn.dataset.extra || 0);
+        draw();
+      };
     });
-    area.querySelectorAll('.opt-sugar').forEach(b => b.onclick = () => { state.sugar = b.dataset.sugar; draw(); });
-    area.querySelectorAll('.opt-ice').forEach(b => b.onclick = () => { state.ice = b.dataset.ice; draw(); });
-    $('#customQty').oninput = e => { state.qty = Math.max(1, Math.min(50, Number(e.target.value) || 1)); draw(); };
-    $('#addCustomized').onclick = () => {
-      cart.push({
-        id: p.id,
-        name: p.name,
-        image_url: p.image_url || '',
-        basePrice: Number(p.price),
-        unitPrice: unitPrice(),
-        size: state.size,
-        size_extra: state.sizeExtra,
-        toppings: state.toppings.map(t => t.name),
-        topping_extra: state.toppings.reduce((s, t) => s + t.price, 0),
-        sugar: state.sugar,
-        ice: state.ice,
-        quantity: state.qty,
-        source
-      });
-      refreshNavLabels();
-      if ((!currentUser || currentUser.role === 'customer') && source === 'online') {
-        renderPage('Cart');
-      } else {
-        showCart(source);
-      }
-    };
+
+    area.querySelectorAll('.opt-topping').forEach(btn => {
+      btn.onclick = () => {
+        const name = btn.dataset.topping;
+        const price = Number(btn.dataset.price || 0);
+        const idx = state.toppings.findIndex(x => x.name === name);
+        if (idx >= 0) state.toppings.splice(idx, 1);
+        else state.toppings.push({ name, price });
+        draw();
+      };
+    });
+
+    area.querySelectorAll('.opt-sugar').forEach(btn => {
+      btn.onclick = () => {
+        state.sugar = btn.dataset.sugar;
+        draw();
+      };
+    });
+
+    area.querySelectorAll('.opt-ice').forEach(btn => {
+      btn.onclick = () => {
+        state.ice = btn.dataset.ice;
+        draw();
+      };
+    });
+
+    const qtyInput = $('#customQty');
+    if (qtyInput) {
+      qtyInput.oninput = e => {
+        const parsed = parseInt(e.target.value, 10);
+        state.qty = Number.isNaN(parsed) ? 1 : Math.max(1, Math.min(50, parsed));
+        const totalEl = area.querySelector('.custom-box strong.price');
+        if (totalEl) totalEl.textContent = money(unitPrice() * state.qty);
+      };
+      qtyInput.onchange = e => {
+        const parsed = parseInt(e.target.value, 10);
+        state.qty = Number.isNaN(parsed) ? 1 : Math.max(1, Math.min(50, parsed));
+        qtyInput.value = state.qty;
+        draw();
+      };
+    }
+
+    const addBtn = $('#addCustomized');
+    if (addBtn) {
+      addBtn.onclick = () => {
+        const qtyInputNow = $('#customQty');
+        if (qtyInputNow) {
+          const parsed = parseInt(qtyInputNow.value, 10);
+          state.qty = Number.isNaN(parsed) ? 1 : Math.max(1, Math.min(50, parsed));
+        }
+
+        cart.push({
+          id: p.id,
+          name: p.name,
+          image_url: p.image_url || '',
+          basePrice: Number(p.price || 0),
+          unitPrice: unitPrice(),
+          size: state.size,
+          size_extra: Number(state.sizeExtra || 0),
+          toppings: state.toppings.map(t => t.name),
+          topping_extra: state.toppings.reduce((s, t) => s + Number(t.price || 0), 0),
+          sugar: state.sugar,
+          ice: state.ice,
+          quantity: state.qty,
+          source
+        });
+
+        refreshNavLabels();
+        if ((!currentUser || currentUser.role === 'customer') && source === 'online') {
+          renderPage('Cart');
+        } else {
+          showCart(source);
+        }
+      };
+    }
   };
 
   draw();
@@ -581,15 +905,27 @@ function showCart(source) {
   const subtotal = cart.reduce((a, p) => a + (Number(p.unitPrice ?? p.price)) * p.quantity, 0);
   const savedProfile = JSON.parse(localStorage.getItem('ichigo_profile') || '{}');
   const defaultAddr = savedProfile.address || 'Brgy. Cawayan, Catarman, Northern Samar';
+  const preferredMethod = normalizeCheckoutMethod(savedProfile.payMethod || 'gcash');
 
-  area.innerHTML = panel('Your Cart', `${cart.length ? cart.map((p, i) => {
+ area.innerHTML = panel('Your Cart', `${cart.length ? cart.map((p, i) => {
     const topLabel = Array.isArray(p.toppings) && p.toppings.length ? p.toppings.join(', ') : (p.topping && p.topping !== 'None' ? p.topping : 'No topping');
     const uPrice = Number(p.unitPrice ?? p.price);
-    return `<div class="cart-item-box" style="margin-bottom:10px;flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap;">
-      <div>
-        <b>${esc(p.name)}</b>
-        <p class="muted" style="margin:3px 0;">${esc(p.size)} · ${esc(p.sugar)} sugar · ${esc(p.ice)} · ${esc(topLabel)}</p>
-        <small class="muted">${money(uPrice)} each</small>
+    const catalogList = Array.isArray(window.menuItems) ? window.menuItems : (Array.isArray(window.drinks) ? window.drinks : []);
+    const matchedDrink = catalogList.find(d =>
+      (p.id && d.id === p.id) ||
+      (p.name && String(d.name || '').toLowerCase() === String(p.name || '').toLowerCase())
+    );
+    const rawImg = p.image || p.img || p.image_url || p.photo || p.thumbnail || matchedDrink?.image || matchedDrink?.img || matchedDrink?.image_url || 'ichigo-logo.png';
+    const imgSrc = esc(rawImg);
+
+    return `<div class="cart-item-box" style="margin-bottom:10px;flex-direction:row;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:12px;flex:1;min-width:220px;">
+        <img src="${imgSrc}" alt="${esc(p.name)}" onerror="this.onerror=null;this.src='ichigo-logo.png';" style="width:58px;height:58px;object-fit:cover;border-radius:10px;flex-shrink:0;border:1px solid var(--border);background:rgba(255,255,255,0.04);">
+        <div>
+          <b>${esc(p.name)}</b>
+          <p class="muted" style="margin:3px 0;">${esc(p.size)} · ${esc(p.sugar)} sugar · ${esc(p.ice)} · ${esc(topLabel)}</p>
+          <small class="muted">${money(uPrice)} each</small>
+        </div>
       </div>
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         <button type="button" class="small-btn dec-cart" data-i="${i}">-</button>
@@ -607,20 +943,25 @@ function showCart(source) {
   ${cart.length ? `<div style="margin-top:14px;">
     <button type="button" class="primary" id="openCheckoutBtn" style="width:100%;">${source === 'online' && !isLoggedInCustomer ? 'Sign In to Proceed to Checkout' : 'Proceed to Checkout'}</button>
     <div id="checkoutPanel" hidden style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border);">
-      <h3 style="margin:0 0 10px;">Checkout · Payment First Verification</h3>
+      <h3 style="margin:0 0 10px;">Checkout · Payment Verification</h3>
       <div class="cart-item-box" style="margin-bottom:12px;">
         ${cart.map(p => `<div style="display:flex;justify-content:space-between;gap:8px;"><span>${esc(p.name)} ×${p.quantity} (${esc(p.size)}, ${esc(p.sugar)}, ${esc(p.ice)})</span><strong class="price">${money((Number(p.unitPrice ?? p.price)) * p.quantity)}</strong></div>`).join('')}
         <div style="display:flex;justify-content:space-between;padding-top:8px;border-top:1px solid var(--border);"><span class="muted">Sub Total</span><span>${money(subtotal)}</span></div>
         <div style="display:flex;justify-content:space-between;"><b>Total</b><strong class="price">${money(subtotal)}</strong></div>
+        
       </div>
       <form id="checkout" class="form-grid">
         <label>Customer name<input name="customer_name" value="${source === 'pos' ? 'Walk-in Customer' : esc(currentUser?.name || '')}" required></label>
         <label>Phone<input name="customer_phone" placeholder="09XX-XXX-XXXX" required></label>
         <label>Fulfillment<select name="fulfillment" id="checkoutFulfillment"><option value="pickup">Pick-up</option><option value="delivery">Delivery</option></select></label>
-        <label>Payment method (Payment First)<select name="payment_method" id="checkoutPayMethod"><option value="gcash">GCash</option><option value="maya">Maya</option><option value="qrph">QRPh</option><option value="cash">Cash</option></select></label>
-        <label class="wide">Payment reference / proof note (for verification)<input name="payment_reference" placeholder="e.g. GCash Ref # or receipt details"></label>
-        <label class="wide">Complete address<input name="delivery_address" id="checkoutAddress" value="${source === 'pos' ? '' : esc(defaultAddr)}" placeholder="Type here (e.g. UEP Campus / Catarman, Northern Samar)"></label>
-        <p class="wide muted" style="margin:0;font-size:0.82rem;">Payment-first policy: Order preparation begins only after payment is submitted and verified as paid.</p>
+        <label>Payment method<select name="payment_method" id="checkoutPayMethod">
+          <option value="gcash"${preferredMethod === 'gcash' ? ' selected' : ''}>GCash</option>
+          <option value="maya"${preferredMethod === 'maya' ? ' selected' : ''}>Maya</option>
+          <option value="cod"${preferredMethod === 'cod' ? ' selected' : ''}>Cash on Delivery (COD)</option>
+          <option value="qrph"${preferredMethod === 'qrph' ? ' selected' : ''}>QRPh</option>
+        </select></label>
+        <label class="wide">Payment reference number<input name="payment_reference" placeholder="Required GCASH Reference # (e.g. 1234567890123)"></label>
+        <label class="wide">Complete address<input name="delivery_address" id="checkoutAddress" value="${source === 'pos' ? '' : esc(defaultAddr)}" placeholder="Type here (e.g. Brgy. Cawayan / UEP Campus, Catarman, Northern Samar)"></label>
         <button type="submit" class="primary wide">Submit Payment & Place Order · ${money(subtotal)}</button>
       </form>
     </div>
@@ -643,12 +984,21 @@ function showCart(source) {
       }
       const cp = $('#checkoutPanel');
       cp.hidden = !cp.hidden;
-      if (!cp.hidden) cp.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      if (!cp.hidden) {
+        syncCheckoutPaymentUI(subtotal);
+        cp.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
     };
   }
   document.querySelectorAll('.dec-cart').forEach(b => b.onclick = () => { const i = +b.dataset.i; if (cart[i].quantity > 1) cart[i].quantity--; else cart.splice(i, 1); showCart(source); });
   document.querySelectorAll('.inc-cart').forEach(b => b.onclick = () => { const i = +b.dataset.i; cart[i].quantity = Math.min(50, cart[i].quantity + 1); showCart(source); });
   document.querySelectorAll('.remove-cart').forEach(b => b.onclick = () => { cart.splice(+b.dataset.i, 1); showCart(source); });
+
+  const paySelectEl = $('#checkoutPayMethod');
+  if (paySelectEl) {
+    paySelectEl.onchange = () => syncCheckoutPaymentUI(subtotal);
+  }
+  syncCheckoutPaymentUI(subtotal);
 
   const form = $('#checkout');
   if (form) form.onsubmit = async e => {
@@ -658,9 +1008,26 @@ function showCart(source) {
       return showLoginScreen('Please log in first before placing an order.');
     }
     const f = Object.fromEntries(new FormData(e.target));
-    if (f.fulfillment === 'delivery' && !String(f.delivery_address || '').trim()) {
+    const chosenMethod = normalizeCheckoutMethod(f.payment_method);
+    const cleanPhone = String(f.customer_phone || '').trim();
+    const cleanAddr = String(f.delivery_address || '').trim();
+    const cleanRef = String(f.payment_reference || '').trim();
+
+    if (chosenMethod !== 'cod' && cleanRef.length < 4) {
+      return alert(`Pakilagay ang valid ${chosenMethod.toUpperCase()} Reference Number para sa payment verification.`);
+    }
+    if (chosenMethod === 'cod') {
+      if (cleanPhone.length < 10) {
+        return alert('Pakilagay ang active mobile number (at least 10 digits) para sa Cash on Delivery confirmation.');
+      }
+      if (cleanAddr.length < 6) {
+        return alert('Pakilagay ang kumpletong delivery address o landmark sa Catarman para sa Cash on Delivery.');
+      }
+    }
+    if (f.fulfillment === 'delivery' && !cleanAddr) {
       return alert('Please enter your complete delivery address.');
     }
+
     const itemsSnapshot = cart.map(p => ({
       name: p.name,
       quantity: p.quantity,
@@ -673,6 +1040,7 @@ function showCart(source) {
     try {
       const d = await post('/orders', {
         ...f,
+        payment_method: chosenMethod,
         items: cart.map(p => ({
           product_id: p.id,
           quantity: p.quantity,
@@ -684,17 +1052,17 @@ function showCart(source) {
           topping_extra: Number(p.topping_extra || 0)
         }))
       });
-      const initialPayStatus = d.paymentStatus || (f.payment_method === 'cash' ? 'pending' : 'for_verification');
+      const initialPayStatus = d.paymentStatus || (chosenMethod === 'cod' ? 'pending' : 'for_verification');
       lastOrder = {
         orderCode: d.orderCode,
         subtotal: d.subtotal ?? subtotal,
         total: d.total ?? subtotal,
-        orderStatus: d.orderStatus || 'placed',
+        orderStatus: d.orderStatus || (chosenMethod === 'cod' ? 'pending_confirmation' : 'placed'),
         paymentStatus: initialPayStatus,
-        paymentMethod: f.payment_method,
+        paymentMethod: chosenMethod,
         fulfillment: f.fulfillment,
         customerName: f.customer_name,
-        address: f.delivery_address,
+        address: cleanAddr,
         items: itemsSnapshot,
         createdAt: new Date().toLocaleString()
       };
@@ -781,14 +1149,17 @@ function renderOrderConfirmed(area, source) {
   if (!lastOrder) return renderPage(source === 'pos' ? 'POS' : 'Menu');
   refreshNavLabels();
   const isPaid = String(lastOrder.paymentStatus || '').toLowerCase() === 'paid';
+  const isCod = ['cod', 'cash'].includes(String(lastOrder.paymentMethod || '').toLowerCase());
   const heading = isPaid
     ? 'Payment Verified · Order Confirmed'
-    : 'Order Submitted · Awaiting Payment Verification';
+    : isCod
+      ? 'COD Order Submitted · Awaiting Confirmation'
+      : 'Order Submitted · Awaiting Payment Verification';
 
   area.innerHTML = panel(heading, `
     <div style="display:grid;gap:14px;">
       ${whitePaperReceiptHtml(lastOrder, 'confirmed')}
-      <p class="muted" style="margin:0;text-align:center;">${isPaid ? `Order is confirmed for ${esc(lastOrder.fulfillment)}.` : `Payment status is currently "${esc(lastOrder.paymentStatus)}". Order preparation starts once payment is verified as paid.`}</p>
+      <p class="muted" style="margin:0;text-align:center;">${isPaid ? `Order is confirmed for ${esc(lastOrder.fulfillment)}.` : `Payment status is currently "${esc(lastOrder.paymentStatus)}". Order preparation starts once payment/order is verified.`}</p>
       <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
         <button type="button" class="primary" id="trackMyOrderBtn">TRACK MY ORDER</button>
         <button type="button" class="small-btn" id="viewConfirmedReceiptBtn">View Receipt</button>
@@ -857,20 +1228,21 @@ function mountCatarmanLiveMap(containerId, destinationText = '') {
 }
 
 function renderOrderStatus(area, source, orderObj) {
-  const st = orderObj.order_status || lastOrder?.orderStatus || 'placed';
-  const code = orderObj.order_code || lastOrder?.orderCode || 'ORD-2026';
-  const addr = orderObj.delivery_address || lastOrder?.address || 'Catarman, Northern Samar';
+  const st = orderObj.order_status || orderObj.orderStatus || lastOrder?.orderStatus || 'placed';
+  const paySt = orderObj.payment_status || orderObj.paymentStatus || lastOrder?.paymentStatus || 'pending';
+  const code = orderObj.order_code || orderObj.orderCode || lastOrder?.orderCode || 'ORD-2026';
+  const addr = orderObj.delivery_address || orderObj.address || lastOrder?.address || 'Catarman, Northern Samar';
   const mapId = 'ichigoLiveMap_' + Date.now();
 
   area.innerHTML = panel('Order Status · ' + esc(code), `
     <div class="order-stepper">
-      <div class="order-step-pill ${['placed', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered'].includes(st) ? 'done' : ''}">Order Placed</div>
+      <div class="order-step-pill ${['placed', 'pending_confirmation', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered'].includes(st) ? 'done' : ''}">Order Placed</div>
       <div class="order-step-pill ${['preparing', 'ready', 'out_for_delivery', 'delivered'].includes(st) ? 'done' : ''}">Preparing</div>
       <div class="order-step-pill ${['out_for_delivery', 'delivered'].includes(st) ? 'done' : ''}">Out of Delivery</div>
       <div class="order-step-pill ${st === 'delivered' ? 'done' : ''}">Delivered</div>
     </div>
 
-    <div id="${mapId}" style="width:100%;height:220px;border-radius:14px;overflow:hidden;border:1px solid var(--border-strong);margin-bottom:12px;background:#18130e;"></div>
+    <div id="${mapId}" style="width:100%;height:220px;border-radius:14px;overflow:hidden;border:1px solid var(--border-strong);margin:12px 0;background:#18130e;"></div>
 
     <div class="route-card" style="gap:10px;">
       <div style="font-size:1rem;"><b>Your order is on the way from ICHIGO Shop to your location</b></div>
@@ -879,7 +1251,7 @@ function renderOrderStatus(area, source, orderObj) {
           <b>🛵 Rider: Assigned upon dispatch</b> · <span class="muted">Est. Delivery: 10 - 15 mins</span>
         </div>
         <div style="padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border);">
-          On the way to <b>${esc(addr)}</b> · Status: <b>${esc(String(st).replaceAll('_', ' '))}</b>
+          On the way to <b>${esc(addr)}</b> · Status: <b>${esc(String(st).replaceAll('_', ' '))}</b> · Payment: <b>${esc(String(paySt).replaceAll('_', ' '))}</b>
         </div>
         <div style="padding:10px 12px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid var(--border);">
           Currently in <b>Catarman, Northern Samar</b>
@@ -941,13 +1313,14 @@ function ordersTable(rows, page) {
     let items = [];
     try { items = typeof o.items_json === 'string' ? JSON.parse(o.items_json) : o.items_json || []; } catch {}
     const isPaid = String(o.payment_status || '').toLowerCase() === 'paid';
+    const isCod = ['cod', 'cash'].includes(String(o.payment_method || '').toLowerCase());
     return `<tr>
       <td>${esc(o.order_code)}<br><small>${new Date(o.created_at).toLocaleString()}</small></td>
       <td>${esc(o.customer_name)}<br><small>${esc(o.customer_phone || '')}</small></td>
       <td>${items.map(i => `${esc(i.name)} ×${i.quantity} (${esc(i.size || 'Small')}, ${esc(i.sugar || '100%')}, ${esc(i.ice || 'Regular')}${Array.isArray(i.toppings) && i.toppings.length ? ', ' + esc(i.toppings.join(', ')) : ''})`).join('<br>')}</td>
       <td>${esc(o.fulfillment)}<br><small>${esc(o.delivery_address || '')}</small></td>
       <td>${money(o.total)}<br><small>${esc(o.payment_method)} · ${esc(o.payment_status)}</small></td>
-      <td>${currentUser.role === 'customer' ? `<span class="stock-pill ${['delivered'].includes(o.order_status) ? 'good' : o.order_status === 'cancelled' ? 'low' : ''}">${esc(String(o.order_status || '').replaceAll('_', ' '))}</span><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="small-btn track-row-btn" data-id="${o.id}">Track Order</button><button type="button" class="small-btn receipt-row-btn" data-id="${o.id}">Receipt</button></div>` : esc(o.order_status)}<br>${currentUser.role === 'rider' ? `<select class="rider-status" data-id="${o.id}" data-paid="${isPaid ? '1' : '0'}"><option value="out_for_delivery">Picked up / On the way</option><option value="delivered">Delivered</option></select>` : ['admin', 'cashier'].includes(currentUser.role) ? `<select class="status-select" data-id="${o.id}" data-paid="${isPaid ? '1' : '0'}"><option value="${o.order_status}">${o.order_status}</option>${['confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'].filter(x => x !== o.order_status).map(x => `<option value="${x}">${x}</option>`).join('')}</select>` : ''}${['admin', 'cashier'].includes(currentUser.role) && !isPaid ? `<button type="button" class="small-btn verify" data-id="${o.id}">Verify paid</button>` : ''}</td>
+      <td>${currentUser.role === 'customer' ? `<span class="stock-pill ${['delivered'].includes(o.order_status) ? 'good' : o.order_status === 'cancelled' ? 'low' : ''}">${esc(String(o.order_status || '').replaceAll('_', ' '))}</span><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;"><button type="button" class="small-btn track-row-btn" data-id="${o.id}">Track Order</button><button type="button" class="small-btn receipt-row-btn" data-id="${o.id}">Receipt</button></div>` : esc(o.order_status)}<br>${currentUser.role === 'rider' ? `<select class="rider-status" data-id="${o.id}" data-paid="${isPaid ? '1' : '0'}" data-cod="${isCod ? '1' : '0'}"><option value="out_for_delivery">Picked up / On the way</option><option value="delivered">Delivered</option></select>` : ['admin', 'cashier'].includes(currentUser.role) ? `<select class="status-select" data-id="${o.id}" data-paid="${isPaid ? '1' : '0'}" data-cod="${isCod ? '1' : '0'}"><option value="${o.order_status}">${o.order_status}</option>${['pending_confirmation', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'].filter(x => x !== o.order_status).map(x => `<option value="${x}">${x}</option>`).join('')}</select>` : ''}${['admin', 'cashier', 'rider'].includes(currentUser.role) && !isPaid ? `<button type="button" class="small-btn verify" data-id="${o.id}">${isCod ? 'Mark COD paid' : 'Verify paid'}</button>` : ''}</td>
     </tr>`;
   }).join('')}</tbody></table></div>` : '<div class="empty">No orders found yet.</div>'}`;
 }
@@ -955,9 +1328,15 @@ function ordersTable(rows, page) {
 function bindOrderActions(page) {
   document.querySelectorAll('.status-select,.rider-status').forEach(s => s.onchange = async () => {
     const isPaid = s.dataset.paid === '1';
+    const isCod = s.dataset.cod === '1';
     const nextStatus = s.value;
-    if (!isPaid && nextStatus !== 'cancelled') {
-      alert('Payment-first rule: Verify payment as PAID before moving order to ' + nextStatus + '.');
+    if (!isPaid && !isCod && nextStatus !== 'cancelled') {
+      alert('Payment-first rule: Verify online payment as PAID before moving order to ' + nextStatus + '.');
+      renderPage(page);
+      return;
+    }
+    if (!isPaid && isCod && nextStatus === 'delivered') {
+      alert('COD rule: Mark payment as PAID once cash is collected upon delivery.');
       renderPage(page);
       return;
     }
@@ -971,7 +1350,7 @@ function bindOrderActions(page) {
   });
 
   document.querySelectorAll('.verify').forEach(b => b.onclick = async () => {
-    if (!confirm('Confirm you have independently verified the payment?')) return;
+    if (!confirm('Confirm you have independently verified/collected the payment?')) return;
     try {
       await post('/orders/' + b.dataset.id + '/payment', { payment_status: 'paid' }, 'PATCH');
       renderPage(page);
@@ -1185,10 +1564,10 @@ async function renderPage(page) {
                 <small class="muted">Preferred checkout method</small>
               </div>
               <select id="settingsPaySelect" style="max-width:200px;">
-                <option value="GCash"${(savedProfile.payMethod || 'GCash') === 'GCash' ? ' selected' : ''}>GCash</option>
-                <option value="Maya"${savedProfile.payMethod === 'Maya' ? ' selected' : ''}>Maya</option>
-                <option value="QRPh"${savedProfile.payMethod === 'QRPh' ? ' selected' : ''}>QRPh</option>
-                <option value="Cash"${savedProfile.payMethod === 'Cash' ? ' selected' : ''}>Cash</option>
+                <option value="gcash"${normalizeCheckoutMethod(savedProfile.payMethod || 'gcash') === 'gcash' ? ' selected' : ''}>GCash</option>
+                <option value="maya"${normalizeCheckoutMethod(savedProfile.payMethod || 'gcash') === 'maya' ? ' selected' : ''}>Maya</option>
+                <option value="cod"${normalizeCheckoutMethod(savedProfile.payMethod || 'gcash') === 'cod' ? ' selected' : ''}>Cash on Delivery (COD)</option>
+                <option value="qrph"${normalizeCheckoutMethod(savedProfile.payMethod || 'gcash') === 'qrph' ? ' selected' : ''}>QRPh</option>
               </select>
             </div>
           </div>
@@ -1244,7 +1623,7 @@ async function renderPage(page) {
       $('#settingsPaySelect').onchange = () => {
         const nextProf = { ...savedProfile, payMethod: $('#settingsPaySelect').value };
         localStorage.setItem('ichigo_profile', JSON.stringify(nextProf));
-        $('#prefSavedMsg').textContent = `Default payment updated to ${nextProf.payMethod}.`;
+        $('#prefSavedMsg').textContent = `Default payment updated to ${String(nextProf.payMethod).toUpperCase()}.`;
       };
 
       $('#prefDateFmt').oninput = () => {
@@ -1374,18 +1753,101 @@ async function renderPage(page) {
       const isGuest = !currentUser || !token;
       const isCust = page === 'Menu' && (!currentUser || currentUser?.role === 'customer');
       const cats = [...new Set(ps.map(p => p.category || 'Milk Tea'))];
-      const bestSellers = ps.slice(0, 3);
+      const bestSellers = ps.slice(0, 4);
+      const heroProduct = bestSellers.find(p => p.image_url);
 
-      const card = p => `<article class="product-card"><div class="product-thumb-wrap"><img src="${esc(p.image_url || '')}" alt="${esc(p.name)}" onerror="this.style.display='none'"><span class="ichigo-img-badge">ICHIGO</span></div><div class="product-info"><h3>${esc(p.name)}</h3><p>${esc(p.description || p.category)}</p><div class="product-actions"><span class="price">${money(p.price)}</span><button type="button" class="small-btn choose-drink" data-id="${p.id}">Customize</button></div></div></article>`;
+      const card = p => `
+        <article class="product-card" data-id="${p.id}" style="cursor:pointer;">
+          <div class="product-thumb-wrap">
+            <img src="${esc(p.image_url || '')}" alt="${esc(p.name)}" onerror="this.style.display='none'">
+          </div>
+          <div class="product-info">
+            <h3>${esc(p.name)}</h3>
+            <p>${esc(p.description || p.category)}</p>
+            <div class="product-actions">
+              <span class="price">${money(p.price)}</span>
+              <button type="button" class="small-btn card-add" aria-label="Add ${esc(p.name)} to cart">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.7 13.4a2 2 0 0 0 2 1.6h9.7a2 2 0 0 0 2-1.6L23 6H6"/></svg>
+                Add to Cart
+              </button>
+            </div>
+          </div>
+        </article>
+      `;
 
-      root.innerHTML = `<div class="section-head"><h2>${page === 'POS' ? 'Counter menu' : 'MENU CATALOG · Fresh Milk Tea in Catarman!'}</h2><span class="muted">${isGuest ? 'Browse & customize first · Sign in at checkout' : 'Order your favorite drinks now'}</span></div>
-      <label class="menu-search">Search drinks<div class="search-box-wrap"><span class="search-box-icon">🔍</span><input id="menuSearch" type="search" placeholder="Search milk tea, matcha, mango, ube, tropical..."></div></label>
-      ${isCust && bestSellers.length ? `<section class="menu-category"><div class="section-head"><h2>BEST SELLER</h2><span class="muted">Popular picks</span></div><div class="product-rail">${bestSellers.map(card).join('')}</div></section>` : ''}
-      ${cats.map(c => `<section class="menu-category"><div class="section-head"><h2>${esc(c)}</h2><span class="muted">${ps.filter(p => (p.category || 'Milk Tea') === c).length} drinks</span></div><div class="product-rail">${ps.filter(p => (p.category || 'Milk Tea') === c).map(card).join('')}</div></section>`).join('')}
-      <div id="cartArea"></div>`;
+      root.innerHTML = `
+        ${isCust ? `
+          <section class="storefront-hero" aria-labelledby="storefrontHeroTitle">
+            <div class="hero-copy">
+              <span class="hero-kicker">A little sweetness, a lot of heart</span>
+              <h1 id="storefrontHeroTitle">ICHIGO</h1>
+              <p class="hero-tagline">Fresh Milk Tea in Catarman!</p>
+              <p class="hero-note">Sip the happiness. One cup at a time.</p>
+              <button type="button" class="hero-order-btn" id="heroOrderBtn">Order Now <span aria-hidden="true">›</span></button>
+            </div>
+            <div class="hero-product" aria-hidden="true">
+              <span class="hero-orbit"></span>
+              ${heroProduct
+                ? `<img src="${esc(heroProduct.image_url)}" alt="" onerror="this.hidden=true;this.nextElementSibling.hidden=false"><div class="hero-cup" hidden><span class="cup-seal">ICHIGO</span><i></i><i></i><i></i></div>`
+                : `<div class="hero-cup"><span class="cup-seal">ICHIGO</span><i></i><i></i><i></i></div>`
+              }
+              <span class="hero-caption">${esc(heroProduct?.name || 'Made fresh, just for you')}</span>
+            </div>
+            <span class="hero-petal hero-petal-one" aria-hidden="true"></span>
+            <span class="hero-petal hero-petal-two" aria-hidden="true"></span>
+            <span class="hero-petal hero-petal-three" aria-hidden="true"></span>
+          </section>
+        ` : ''}
+        <div class="section-head">
+          <h2>${page === 'POS' ? 'Counter menu' : 'MENU CATALOG · Fresh Milk Tea in Catarman!'}</h2>
+          <span class="muted">${isGuest ? 'Tap any drink card to customize · Sign in at checkout' : 'Tap any drink card to customize & order'}</span>
+        </div>
+        <label class="menu-search">Search drinks
+          <div class="search-box-wrap">
+            <span class="search-box-icon">🔍</span>
+            <input id="menuSearch" type="search" placeholder="Search milk tea, matcha, mango, ube, tropical...">
+          </div>
+        </label>
+        ${isCust && bestSellers.length ? `
+          <section class="menu-category">
+            <div class="section-head"><h2>BEST SELLER</h2><span class="muted">Popular picks</span></div>
+            <div class="product-rail">${bestSellers.map(card).join('')}</div>
+          </section>
+        ` : ''}
+        ${cats.map(c => `
+          <section class="menu-category">
+            <div class="section-head"><h2>${esc(c)}</h2><span class="muted">${ps.filter(p => (p.category || 'Milk Tea') === c).length} drinks</span></div>
+            <div class="product-rail">${ps.filter(p => (p.category || 'Milk Tea') === c).map(card).join('')}</div>
+          </section>
+        `).join('')}
+        <div id="cartArea"></div>
+      `;
 
-      document.querySelectorAll('.choose-drink').forEach(b => b.onclick = () => customize(ps.find(p => p.id == b.dataset.id), page === 'POS' ? 'pos' : 'online'));
-      if (cart.length) showCart(page === 'POS' ? 'pos' : 'online');
+      document.querySelectorAll('.product-card').forEach(cardEl => {
+        cardEl.onclick = event => {
+          if (event.target.closest('.card-add')) return;
+          const prod = ps.find(x => String(x.id) === String(cardEl.dataset.id));
+          if (prod) customize(prod, page === 'POS' ? 'pos' : 'online');
+        };
+        const addButton = cardEl.querySelector('.card-add');
+        addButton.onclick = event => {
+          event.stopPropagation();
+          const prod = ps.find(x => String(x.id) === String(cardEl.dataset.id));
+          if (prod) customize(prod, page === 'POS' ? 'pos' : 'online');
+        };
+      });
+
+      const heroOrderBtn = $('#heroOrderBtn');
+      if (heroOrderBtn) {
+        heroOrderBtn.onclick = () => {
+          const search = $('#menuSearch');
+          if (search) {
+            search.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            search.focus({ preventScroll: true });
+          }
+        };
+      }
+
       $('#menuSearch').oninput = () => {
         const q = ($('#menuSearch').value || '').trim().toLowerCase();
         document.querySelectorAll('.product-card').forEach(cardEl => {
@@ -1441,7 +1903,7 @@ async function renderPage(page) {
       const handle = savedProfile.handle || '@' + String(u.name || 'customer').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12);
       const fullName = savedProfile.fullName || u.name || 'Customer';
       const address = savedProfile.address || 'Brgy. Cawayan, Catarman, Northern Samar';
-      const payMethod = savedProfile.payMethod || 'GCash';
+      const payMethod = normalizeCheckoutMethod(savedProfile.payMethod || 'gcash');
       const points = savedProfile.points ?? 120;
       const lang = savedProfile.lang || 'English';
       const favs = savedProfile.favs || ['Okinawa Milk Tea', 'Strawberry Milk Tea'];
@@ -1482,10 +1944,10 @@ async function renderPage(page) {
               <div>
                 <label class="muted">Payment Methods</label>
                 <select id="profPayMethod" style="margin-top:4px;">
-                  <option value="GCash"${payMethod === 'GCash' ? ' selected' : ''}>GCash</option>
-                  <option value="Maya"${payMethod === 'Maya' ? ' selected' : ''}>Maya</option>
-                  <option value="QRPh"${payMethod === 'QRPh' ? ' selected' : ''}>QRPh</option>
-                  <option value="Cash"${payMethod === 'Cash' ? ' selected' : ''}>Cash</option>
+                  <option value="gcash"${payMethod === 'gcash' ? ' selected' : ''}>GCash</option>
+                  <option value="maya"${payMethod === 'maya' ? ' selected' : ''}>Maya</option>
+                  <option value="cod"${payMethod === 'cod' ? ' selected' : ''}>Cash on Delivery (COD)</option>
+                  <option value="qrph"${payMethod === 'qrph' ? ' selected' : ''}>QRPh</option>
                 </select>
               </div>
             </div>
@@ -1606,7 +2068,7 @@ async function renderPage(page) {
       const [mine, available] = await Promise.all([api('/orders'), api('/rider/available')]);
       const active = mine.find(o => o.fulfillment === 'delivery' && o.order_status === 'out_for_delivery');
       const delivered = mine.filter(o => o.order_status === 'delivered');
-      const cod = delivered.filter(o => o.payment_method === 'cash').reduce((a, o) => a + Number(o.total), 0);
+      const cod = delivered.filter(o => ['cod', 'cash'].includes(String(o.payment_method || '').toLowerCase())).reduce((a, o) => a + Number(o.total), 0);
       const orderCard = o => {
         let items = [];
         try { items = typeof o.items_json === 'string' ? JSON.parse(o.items_json) : o.items_json || []; } catch {}
@@ -1642,7 +2104,7 @@ async function renderPage(page) {
     else if (page === 'Earnings') {
       const rows = await api('/orders');
       const done = rows.filter(o => o.order_status === 'delivered');
-      root.innerHTML = `<div class="stat-grid"><div class="stat"><span>Completed deliveries</span><strong>${done.length}</strong></div><div class="stat"><span>COD collected (recorded)</span><strong>${money(done.filter(o => o.payment_method === 'cash').reduce((a, o) => a + Number(o.total), 0))}</strong></div><div class="stat"><span>Delivery pay</span><strong>Not configured</strong></div><div class="stat"><span>Payout requests</span><strong>—</strong></div></div>${panel('Earnings information', '<p class="muted">Rider compensation, tips and payout processing need store-defined pay rates and payout configuration. This view currently summarizes completed orders only.</p>')}`;
+      root.innerHTML = `<div class="stat-grid"><div class="stat"><span>Completed deliveries</span><strong>${done.length}</strong></div><div class="stat"><span>COD collected (recorded)</span><strong>${money(done.filter(o => ['cod', 'cash'].includes(String(o.payment_method || '').toLowerCase())).reduce((a, o) => a + Number(o.total), 0))}</strong></div><div class="stat"><span>Delivery pay</span><strong>Not configured</strong></div><div class="stat"><span>Payout requests</span><strong>—</strong></div></div>${panel('Earnings information', '<p class="muted">Rider compensation, tips and payout processing need store-defined pay rates and payout configuration. This view currently summarizes completed orders only.</p>')}`;
     }
     else root.innerHTML = '<div class="empty">Section not available yet.</div>';
     bindOrderActions(page);
@@ -1651,37 +2113,15 @@ async function renderPage(page) {
   }
 }
 
+document.addEventListener('change', e => {
+  if (e.target && e.target.id === 'checkoutPayMethod') {
+    const panel = e.target.closest('#checkoutPanel');
+    const priceText = panel?.querySelector('b')?.parentElement?.querySelector('.price')?.textContent;
+    const parsed = Number(String(priceText || '').replace(/[^0-9.]/g, ''));
+    syncCheckoutPaymentUI(parsed > 0 ? parsed : undefined);
+  }
+});
+
 if (token && currentUser) showApp();
 else if (isAdminPortalContext()) showLoginScreen('Sign in with an administrator account to access the Admin Portal.');
 else showGuestStorefront('Menu');
-
-function mountGcashReceiverCard(totalAmount) {
-  const refInput = document.querySelector(
-    '#dashboard input[placeholder*="GCash Ref"], #dashboard input[name*="reference"], #dashboard input[name*="proof"]'
-  );
-  const paymentSelect = document.querySelector(
-    '#dashboard select[name*="payment"], #dashboard select[id*="payment"]'
-  );
-  const existingCard = document.getElementById('gcashReceiverCard');
-
-  if (!refInput || typeof window.renderIchigoGcashCard !== 'function') return;
-
-  const isGcash = !paymentSelect || String(paymentSelect.value).toLowerCase().includes('gcash');
-  if (!isGcash) {
-    if (existingCard) existingCard.remove();
-    return;
-  }
-
-  if (!existingCard) {
-    const targetWrapper = refInput.closest('label') || refInput.parentElement;
-    const card = window.renderIchigoGcashCard(totalAmount);
-    if (targetWrapper && targetWrapper.parentElement && card) {
-      targetWrapper.parentElement.insertBefore(card, targetWrapper);
-    }
-  } else {
-    const amtEl = existingCard.querySelector('[data-gcash-amount]');
-    if (amtEl && typeof totalAmount === 'number' && !Number.isNaN(totalAmount)) {
-      amtEl.textContent = `₱${totalAmount.toFixed(2)}`;
-    }
-  }
-}
