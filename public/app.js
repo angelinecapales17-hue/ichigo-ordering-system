@@ -7693,139 +7693,324 @@ async function renderPage(page) {
           const [mine, available] = await Promise.all([api('/orders'), api('/rider/available')]);
           const active = mine.find(o => o.fulfillment === 'delivery' && o.order_status === 'out_for_delivery');
           const delivered = mine.filter(o => o.order_status === 'delivered');
-          const cod = delivered.filter(o => ['cod', 'cash'].includes(String(o.payment_method || '').toLowerCase())).reduce((a, o) => a + Number(o.total), 0);
-          const orderCard = o => {
-            let items = [];
-            try { items = typeof o.items_json === 'string' ? JSON.parse(o.items_json) : o.items_json || []; } catch {}
-            return `<div class="rider-order-card">
-              <div class="rider-route-banner">En Route: ICHIGO Shop <span>➜</span> ${esc(o.delivery_address || 'Catarman delivery destination')}</div>
-              <div class="rider-order-details"><h2>🛵 Active Delivery Assignment</h2>
-                <p><b>Order ID:</b> ${esc(o.order_code)} <span class="rider-paid">${esc(String(o.payment_method || '').toUpperCase())} · ${esc(o.payment_status)}</span></p>
-                <p><b>Customer:</b> ${esc(o.customer_name)} ${o.customer_phone ? '(' + esc(o.customer_phone) + ')' : ''}</p>
-                <p><b>Address:</b> ${esc(o.delivery_address || 'Catarman, Northern Samar')}</p>
-                <p><b>Items:</b> ${items.map(i => `${esc(i.name)} ×${i.quantity}`).join(', ') || 'Order items'}</p>
-                <div class="rider-map-preview"><span class="map-start"></span><span class="map-line"></span><span class="map-end"></span><small>Catarman live route preview</small></div>
-                <div class="rider-actions">
-                  ${o.customer_phone ? `<a class="rider-action call" href="tel:${esc(o.customer_phone.replace(/[^0-9+]/g, ''))}">☎ Call Customer</a>` : `<button class="rider-action call" disabled>☎ No phone number</button>`}
-                  <button class="rider-action notify" id="notifyArriving" data-id="${o.id}">▣ Notify: "Arriving soon"</button>
-                  <button class="rider-action delivered" id="markDelivered" data-id="${o.id}">✓ Mark as Delivered / Completed</button>
-                  <a class="rider-action directions" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent((o.delivery_address || '') + ' Catarman Northern Samar')}">↗ Open directions</a>
-                </div>
-              </div></div>`;
+          const remainingCount = available.length + (active ? 1 : 0);
+          const cod = delivered
+            .filter(o => ['cod', 'cash'].includes(String(o.payment_method || '').toLowerCase()))
+            .reduce((a, o) => a + Number(o.total || 0), 0);
+
+          const parseItems = o => {
+            try {
+              return typeof o.items_json === 'string' ? JSON.parse(o.items_json) : (o.items_json || []);
+            } catch {
+              return [];
+            }
           };
+
+          const paymentBadge = o => {
+            const method = String(o.payment_method || 'COD').toUpperCase();
+            const status = String(o.payment_status || 'pending');
+            const lower = method.toLowerCase();
+            const cls = lower.includes('gcash') ? 'is-gcash'
+              : lower.includes('maya') ? 'is-maya'
+              : lower.includes('qrph') ? 'is-qrph'
+              : 'is-cod';
+            return `<span class="rider-pay-pill ${cls}">${esc(method)} · ${esc(status)}</span>`;
+          };
+
+          const orderCard = o => {
+            const items = parseItems(o);
+            return `
+              <div class="rider-order-card">
+                <div class="rider-route-banner">En Route: ICHIGO Shop <span>➜</span> ${esc(o.delivery_address || 'Catarman delivery destination')}</div>
+                <div class="rider-order-details">
+                  <div class="rider-active-top">
+                    <h2>🛵 Active Delivery Assignment</h2>
+                    ${paymentBadge(o)}
+                  </div>
+                  <p><b>Order ID:</b> ${esc(o.order_code)}</p>
+                  <p><b>Customer:</b> ${esc(o.customer_name)} ${o.customer_phone ? '(' + esc(o.customer_phone) + ')' : ''}</p>
+                  <p><b>Address:</b> ${esc(o.delivery_address || 'Catarman, Northern Samar')}</p>
+                  <p><b>Items:</b> ${items.map(i => `${esc(i.name)} ×${i.quantity}`).join(', ') || 'Order items'}</p>
+                  <p><b>Total:</b> ${money(o.total)}</p>
+                  <div class="rider-map-preview"><span class="map-start"></span><span class="map-line"></span><span class="map-end"></span><small>Catarman live route preview</small></div>
+                  <div class="rider-actions">
+                    ${o.customer_phone ? `<a class="rider-action call" href="tel:${esc(o.customer_phone.replace(/[^0-9+]/g, ''))}">☎ Call Customer</a>` : `<button class="rider-action call" disabled>☎ No phone number</button>`}
+                    <button class="rider-action notify" id="notifyArriving" data-id="${o.id}">▣ Notify: "Arriving soon"</button>
+                    <button class="rider-action delivered" id="markDelivered" data-id="${o.id}">✓ Mark as Delivered / Completed</button>
+                    <a class="rider-action directions" target="_blank" rel="noopener" href="https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent((o.delivery_address || '') + ' Catarman Northern Samar')}">↗ Open directions</a>
+                  </div>
+                </div>
+              </div>
+            `;
+          };
+
           const kpiCards = `
-            <section class="kpi-shift-dispatch" aria-label="Shift Dispatch Summary">
-              <h2>📊 Shift Dispatch Summary</h2>
-              <div class="kpi-grid">
-                <div class="kpi-card">
-                  <span class="kpi-label">Available Assignments</span>
-                  <strong class="kpi-value">${available.length}</strong>
+            <section class="rider-kpi-strip" aria-label="Shift Dispatch Summary">
+              <div class="rider-kpi-card">
+                <div class="rider-kpi-meta">
+                  <span class="rider-kpi-label">Remaining Tasks</span>
+                  <strong class="rider-kpi-value">${remainingCount}</strong>
                 </div>
-                <div class="kpi-card">
-                  <span class="kpi-label">Active Delivery</span>
-                  <strong class="kpi-value">${active ? '1' : '0'}</strong>
+                <span class="rider-kpi-icon" aria-hidden="true">📋</span>
+              </div>
+              <div class="rider-kpi-card">
+                <div class="rider-kpi-meta">
+                  <span class="rider-kpi-label">Cash on Hand (COD)</span>
+                  <strong class="rider-kpi-value">${money(cod)}</strong>
                 </div>
-                <div class="kpi-card">
-                  <span class="kpi-label">Completed This Shift</span>
-                  <strong class="kpi-value">${delivered.length}</strong>
+                <span class="rider-kpi-icon" aria-hidden="true">₱</span>
+              </div>
+              <div class="rider-kpi-card">
+                <div class="rider-kpi-meta">
+                  <span class="rider-kpi-label">Completed Deliveries</span>
+                  <strong class="rider-kpi-value">${delivered.length}</strong>
                 </div>
-                <div class="kpi-card">
-                  <span class="kpi-label">Cash on Hand (COD)</span>
-                  <strong class="kpi-value">${money(cod)}</strong>
-                </div>
+                <span class="rider-kpi-icon" aria-hidden="true">✓</span>
               </div>
             </section>
           `;
-          if (active) {
-            root.innerHTML = orderCard(active) + kpiCards;
-            $('#notifyArriving').onclick = async () => { try { const d = await post('/rider/notify/' + active.id, {}); alert(d.message); } catch (e) { alert(e.message); } };
-            $('#markDelivered').onclick = async () => { if (!confirm('Confirm that this order has been delivered to the customer?')) return; try { await post('/orders/' + active.id + '/status', { status: 'delivered' }, 'PATCH'); renderPage('Delivery Board'); } catch (e) { alert(e.message); } };
-          } else {
-            const last = delivered[0];
-            const deliveryBanner = last ? `
-              <div class="delivery-banner" role="status" aria-live="polite">
-                <div class="banner-content">
-                  <svg class="banner-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9 12l2 2 4-4"/></svg>
-                  <div class="banner-text">
-                    <h3>✓ Delivery Completed Successfully</h3>
-                    <p>${esc(last.order_code)} · ${esc(last.customer_name)} · ${esc(last.payment_method)} · ${money(last.total)}</p>
-                  </div>
+
+          const last = delivered[0];
+          const bannerDismissed = last && localStorage.getItem('dismissed_banner_' + last.id) === 'true';
+          const deliveryBanner = (last && !bannerDismissed) ? `
+            <div class="rider-success-banner" role="status" aria-live="polite">
+              <div class="rider-success-left">
+                <div class="rider-success-badge">✓</div>
+                <div>
+                  <div class="rider-success-title">ICHIGO • DELIVER SUCCESSFUL</div>
+                  <div class="rider-success-sub">Your delivery for Order #${esc(last.order_code)} has been completed!</div>
                 </div>
-                <button type="button" class="dismiss-banner" data-banner-id="${last.id}" aria-label="Dismiss completion banner">✕</button>
               </div>
-            ` : '';
-        
-            root.innerHTML = deliveryBanner + kpiCards +
-              panel('Available Delivery Assignments', available.length ? available.map(o => `
-                <div class="delivery-assignment-card">
-                  <div class="assignment-info">
-                    <div class="assignment-header">
-                      <span class="order-code">${esc(o.order_code)}</span>
-                      <span class="payment-badge ${esc((o.payment_method || '').toLowerCase())}">${esc((o.payment_method || '').toUpperCase())}</span>
+              <div class="rider-success-meta">
+                <div><span>Order ID</span><strong>: ${esc(last.order_code)}</strong></div>
+                <div><span>Customer</span><strong>: ${esc(last.customer_name)}</strong></div>
+                <div><span>Delivery Address</span><strong>: ${esc(last.delivery_address || 'Catarman, Northern Samar')}</strong></div>
+                <div><span>Payment Method</span><strong>: ${esc(String(last.payment_method || '').toUpperCase())} · ${esc(last.payment_status || 'paid')}</strong></div>
+                <div><span>Total</span><strong>: ${money(last.total)}</strong></div>
+              </div>
+              <button type="button" class="rider-dismiss-btn" data-banner-id="${last.id}" aria-label="Dismiss banner">Dismiss ✕</button>
+            </div>
+          ` : '';
+          const shiftDispatchSummary = `
+            <section class="rider-dispatch-bottom" aria-label="Shift Dispatch Summary">
+              <h3>📊 Shift Dispatch Summary</h3>
+              <div class="rider-dispatch-rows">
+                <div><span>Available Assignments</span><strong>${available.length}</strong></div>
+                <div><span>Active Delivery</span><strong>${active ? '1' : '0'}</strong></div>
+                <div><span>Completed This Shift</span><strong>${delivered.length}</strong></div>
+                <div><span>Cash on Hand (COD)</span><strong>${money(cod)}</strong></div>
+              </div>
+            </section>
+          `;
+
+          if (active) {
+            root.innerHTML = deliveryBanner + orderCard(active) + shiftDispatchSummary;
+            $('#notifyArriving').onclick = async () => {
+              try {
+                const d = await post('/rider/notify/' + active.id, {});
+                alert(d.message);
+              } catch (e) {
+                alert(e.message);
+              }
+            };
+            $('#markDelivered').onclick = async () => {
+              if (!confirm('Confirm that this order has been delivered to the customer?')) return;
+              try {
+                await post('/orders/' + active.id + '/status', { status: 'delivered' }, 'PATCH');
+                localStorage.removeItem('dismissed_banner_' + active.id);
+                renderPage('Delivery Board');
+              } catch (e) {
+                alert(e.message);
+              }
+            };
+          } else {
+            let currentFilter = 'all';
+            let searchQuery = '';
+
+            const renderAssignmentsGrid = () => {
+              const q = searchQuery.trim().toLowerCase();
+              const filtered = available.filter(o => {
+                const method = String(o.payment_method || '').toLowerCase();
+                const matchesFilter =
+                  currentFilter === 'all' ||
+                  (currentFilter === 'cod' && (method === 'cod' || method === 'cash')) ||
+                  (currentFilter === 'ewallet' && ['gcash', 'maya', 'qrph'].some(k => method.includes(k)));
+
+                const matchesSearch =
+                  !q ||
+                  String(o.order_code || '').toLowerCase().includes(q) ||
+                  String(o.customer_name || '').toLowerCase().includes(q) ||
+                  String(o.delivery_address || '').toLowerCase().includes(q);
+
+                return matchesFilter && matchesSearch;
+              });
+
+              const listContainer = root.querySelector('#riderAssignmentsGrid');
+              if (!listContainer) return;
+
+              if (!filtered.length) {
+                listContainer.innerHTML = `
+                  <div class="empty-assignments rider-empty-wide">
+                    <h3>No Available Assignments</h3>
+                    <p>There are currently no matching delivery orders waiting for a rider.</p>
+                    <button type="button" class="small-btn" data-refresh-assignments>↻ Refresh</button>
+                  </div>
+                `;
+                const refreshBtn = listContainer.querySelector('[data-refresh-assignments]');
+                if (refreshBtn) refreshBtn.onclick = () => renderPage('Delivery Board');
+                return;
+              }
+
+          const SUPABASE_MILK_TEA_BUCKET_URL =
+  'https://qumxplswlndbwcucnkru.supabase.co/storage/v1/object/public/milk-tea-images';
+
+function getMilkTeaImageUrl(item, orderObj) {
+  const direct = item?.image || item?.image_url || item?.img || item?.photo || '';
+  if (direct) return direct;
+
+  const label = String(
+    item?.name || item?.product_name || orderObj?.items_summary || orderObj?.items || ''
+  ).toLowerCase();
+
+  const fileMap = [
+    { keys: ['assam'], file: '01_assam_black_milk_tea.jpg' },
+    { keys: ['ceylon'], file: '02_ceylon_milk_tea.jpg' },
+    { keys: ['classic', 'pearl'], file: '03_classic_pearl_milk_tea.jpg' },
+    { keys: ['hokkaido'], file: '04_hokkaido_milk_tea.jpg' },
+    { keys: ['okinawa'], file: '05_okinawa_milk_tea.jpg' },
+    { keys: ['wintermelon'], file: '06_wintermelon_milk_tea.jpg' },
+    { keys: ['mango'], file: '07_mango_milk_tea.jpg' },
+    { keys: ['strawberry'], file: '08_strawberry_milk_tea.jpg' },
+    { keys: ['lychee'], file: '09_lychee_milk_tea.jpg' },
+    { keys: ['passion'], file: '10_passion_fruit_milk_tea.jpg' },
+    { keys: ['kyoto'], file: '12_kyoto_matcha.jpg' },
+    { keys: ['matcha'], file: '11_matcha_milk_tea.jpg' },
+    { keys: ['taro'], file: '14_taro_milk_tea.jpg' },
+    { keys: ['thai'], file: '15_thai_milk_tea.jpg' },
+    { keys: ['ube'], file: '16_ube_milk_tea.jpg' },
+    { keys: ['brown sugar'], file: '17_brown_sugar_milk_tea.jpg' },
+    { keys: ['cream brulee', 'brulee'], file: '18_cream_brulee_milk_tea.jpg' },
+    { keys: ['salted cheese', 'cheese'], file: '19_salted_cheese_milk_tea.jpg' },
+    { keys: ['choco', 'chocolate'], file: '20_choco_milk_tea.jpg' }
+  ];
+
+  const matched = fileMap.find(entry => entry.keys.some(k => label.includes(k)));
+  return matched ? `${SUPABASE_MILK_TEA_BUCKET_URL}/${matched.file}` : '';
+}
+
+listContainer.innerHTML = filtered.map(o => {
+  const items = parseItems(o);
+  const firstItem = items[0] || {};
+  const itemName = String(firstItem.name || firstItem.product_name || 'Milk Tea').trim();
+  const itemImg = getMilkTeaImageUrl(firstItem, o);
+
+  const itemsText = items.length
+    ? items.map(it => `${esc(it.name || it.product_name || 'Milk Tea')} ×${esc(it.qty || it.quantity || 1)}`).join(', ')
+    : esc(o.items_summary || o.items || 'Milk Tea Order');
+
+  return `
+    <article class="rider-assign-card">
+      ${itemImg ? `
+        <div class="rider-assign-thumb">
+          <img src="${esc(itemImg)}" alt="${esc(itemName)}" onerror="this.closest('.rider-assign-thumb').remove()">
+        </div>
+      ` : ''}
+      <div class="rider-assign-body">
+        <div class="rider-assign-top">
+          <strong class="rider-assign-code">Order #${esc(o.order_code)}</strong>
+          ${paymentBadge(o)}
+        </div>
+        <div class="rider-assign-customer">👤 ${esc(o.customer_name)}</div>
+        <div class="rider-assign-items">🧋 <strong>Items:</strong> ${itemsText}</div>
+        <div class="rider-assign-address" data-full-address="${esc(o.delivery_address || 'Catarman, Northern Samar')}" title="Click to copy address">📍 ${esc(o.delivery_address || 'Catarman, Northern Samar')}</div>
+        <div class="rider-assign-bottom">
+          <span class="rider-assign-total">Total: <strong>${money(o.total)}</strong></span>
+          <button type="button" class="rider-accept-btn claim-order" data-id="${o.id}" data-order-code="${esc(o.order_code)}">🛵 Accept &amp; Start Delivery Route →</button>
+        </div>
+      </div>
+    </article>
+  `;
+}).join('');
+              listContainer.querySelectorAll('.claim-order').forEach(b => {
+                b.onclick = async () => {
+                  if (b.disabled) return;
+                  const orderId = b.dataset.id;
+                  b.disabled = true;
+                  b.textContent = 'Accepting...';
+                  try {
+                    await post('/rider/claim/' + orderId, {});
+                    renderPage('Delivery Board');
+                  } catch (e) {
+                    alert(e.message);
+                    b.disabled = false;
+                    b.innerHTML = '🛵 Accept &amp; Start Delivery Route →';
+                  }
+                };
+              });
+
+              listContainer.querySelectorAll('.rider-assign-address').forEach(addr => {
+                addr.onclick = () => {
+                  const full = addr.dataset.fullAddress;
+                  if (!full) return;
+                  navigator.clipboard?.writeText(full).catch(() => {});
+                  const prev = addr.textContent;
+                  addr.textContent = '✓ Copied address';
+                  setTimeout(() => { addr.textContent = prev; }, 1400);
+                };
+              });
+            };
+
+            root.innerHTML = deliveryBanner + kpiCards + `
+              <section class="rider-board-section">
+                <div class="rider-board-toolbar">
+                  <div class="rider-board-heading">
+                    <span class="rider-box-icon" aria-hidden="true">📦</span>
+                    <h2>Available Delivery Assignments</h2>
+                  </div>
+                  <div class="rider-board-controls">
+                    <div class="rider-filter-pills" role="group" aria-label="Filter assignments by payment method">
+                      <button type="button" class="rider-pill is-active" data-filter="all">All</button>
+                      <button type="button" class="rider-pill" data-filter="cod">COD</button>
+                      <button type="button" class="rider-pill" data-filter="ewallet">GCash / Maya / QRPh</button>
                     </div>
-                    <p class="customer-name">${esc(o.customer_name)}</p>
-                    <p class="customer-address" data-full-address="${esc(o.delivery_address || 'Catarman, Northern Samar')}">${esc(o.delivery_address || 'Catarman, Northern Samar')}</p>
-                    <div class="assignment-meta">
-                      <span class="payment-status">${esc(o.payment_status)}</span>
-                      <span class="order-total">${money(o.total)}</span>
+                    <div class="rider-search-wrap">
+                      <input type="search" id="riderAssignmentSearch" class="rider-search-input" placeholder="Search by Order ID or Customer..." aria-label="Search by Order ID or Customer">
                     </div>
                   </div>
-                  <button type="button" class="primary claim-order" data-id="${o.id}" data-order-code="${esc(o.order_code)}">🛵 Accept & Start Delivery Route</button>
                 </div>
-              `).join('') : `
-                <div class="empty-assignments">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                  <h3>No Available Assignments</h3>
-                  <p>There are currently no delivery orders waiting for a rider. Check back soon.</p>
-                  <button type="button" class="small-btn" data-refresh-assignments>↻ Refresh</button>
-                </div>
-              `) +
-              `<p class="muted">Accept an assigned delivery to open its route and customer details.</p>`;
-        
-            document.querySelectorAll('.claim-order').forEach(b => {
-              b.onclick = async () => {
-                if (b.disabled) return;
-                const orderId = b.dataset.id;
-                const orderCode = b.dataset.orderCode;
-                b.disabled = true;
-                b.textContent = 'Accepting...';
-                try { 
-                  await post('/rider/claim/' + orderId, {}); 
-                  renderPage('Delivery Board'); 
-                } catch (e) { 
-                  alert(e.message); 
-                  b.disabled = false;
-                  b.textContent = '🛵 Accept & Start Delivery Route';
-                } 
+                <div id="riderAssignmentsGrid" class="rider-assignments-grid"></div>
+              </section>
+            `;
+
+            root.querySelectorAll('.rider-pill').forEach(btn => {
+              btn.onclick = () => {
+                currentFilter = btn.dataset.filter;
+                root.querySelectorAll('.rider-pill').forEach(p => p.classList.remove('is-active'));
+                btn.classList.add('is-active');
+                renderAssignmentsGrid();
               };
             });
-        
-            const refreshBtn = root.querySelector('[data-refresh-assignments]');
-            if (refreshBtn) {
-              refreshBtn.onclick = () => renderPage('Delivery Board');
-            }
-        
-            root.querySelectorAll('.customer-address').forEach(addr => {
-              addr.onclick = () => {
-                const full = addr.dataset.fullAddress;
-                navigator.clipboard.writeText(full).then(() => {
-                  const original = addr.textContent;
-                  addr.textContent = 'Copied!';
-                  setTimeout(() => addr.textContent = original, 1500);
-                });
-              };
-            });
-        
-            const dismissBtn = root.querySelector('.dismiss-banner');
-            if (dismissBtn) {
-              dismissBtn.onclick = () => {
-                const banner = root.querySelector('.delivery-banner');
-                if (banner) {
-                  localStorage.setItem('dismissed_banner_' + dismissBtn.dataset.bannerId, 'true');
-                  banner.remove();
-                }
+
+            const searchInput = root.querySelector('#riderAssignmentSearch');
+            if (searchInput) {
+              searchInput.oninput = e => {
+                searchQuery = e.target.value || '';
+                renderAssignmentsGrid();
               };
             }
+
+            renderAssignmentsGrid();
+          }
+
+          const dismissBtn = root.querySelector('.rider-dismiss-btn');
+          if (dismissBtn) {
+            dismissBtn.onclick = () => {
+              const banner = root.querySelector('.rider-success-banner');
+              if (banner) {
+                localStorage.setItem('dismissed_banner_' + dismissBtn.dataset.bannerId, 'true');
+                banner.remove();
+              }
+            };
           }
         }
     else if (page === 'Earnings') {

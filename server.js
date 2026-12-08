@@ -1037,7 +1037,7 @@ app.post('/api/rider/notify/:id', auth, allow('rider'), async (req, res) => {
 });
 
 app.patch('/api/orders/:id/status', auth, allow('admin', 'cashier', 'rider'), async (req, res) => {
-  const allowed = ['pending_confirmation', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered', 'cancelled'];
+  const allowed = ['pending_confirmation', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered'];
   const status = req.body.status;
   if (!allowed.includes(status)) return res.status(400).json({ message: 'Invalid order status.' });
 
@@ -1082,17 +1082,19 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'cashier', 'rider'), as
     if (status !== 'cancelled' && !isCod && existing.payment_status !== 'paid') {
       return res.status(400).json({ message: 'Payment-first rule: Verify online payment as paid before updating order progress.' });
     }
-    if (status === 'delivered' && isCod && existing.payment_status !== 'paid') {
-      return res.status(400).json({ message: 'COD rule: Mark payment as paid/collected upon delivery completion.' });
-    }
+  
+ const updatePayload = { order_status: status };
+  if (status === 'delivered' && isCod) {
+    updatePayload.payment_status = 'paid';
+  }
 
-    let updateQuery = supabase
-      .from('orders')
-      .update({ order_status: status })
-      .eq('id', req.params.id);
-    if (req.user.role === 'cashier') {
-      updateQuery = updateQuery.eq('order_status', existing.order_status).select('id');
-    }
+  let updateQuery = supabase
+    .from('orders')
+    .update(updatePayload)
+    .eq('id', req.params.id);
+  if (req.user.role === 'cashier') {
+    updateQuery = updateQuery.eq('order_status', existing.order_status).select('id');
+  }
     const { data: updated, error } = await updateQuery;
     if (error) throw error;
     if (req.user.role === 'cashier' && !updated?.length) {
