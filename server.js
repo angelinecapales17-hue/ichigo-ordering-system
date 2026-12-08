@@ -16,7 +16,10 @@ const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.SUPABASE_ANON_KEY;
 const supabase = createClient(supabaseUrl, supabaseKey);
 
-const secret = process.env.JWT_SECRET || 'development_only_change_me';
+const secret = process.env.JWT_SECRET;
+if (!secret || secret === 'development_only_change_me') {
+  throw new Error('Set a private JWT_SECRET in the server environment before starting ICHIGO.');
+}
 
 function auth(req, res, next) {
   const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
@@ -33,6 +36,143 @@ function allow(...roles) {
   return (req, res, next) => roles.includes(req.user.role)
     ? next()
     : res.status(403).json({ message: 'You do not have permission to access this feature.' });
+}
+
+const STORE_DAYS = [
+  ['Mon', 'monday'],
+  ['Tue', 'tuesday'],
+  ['Wed', 'wednesday'],
+  ['Thu', 'thursday'],
+  ['Fri', 'friday'],
+  ['Sat', 'saturday'],
+  ['Sun', 'sunday']
+];
+
+function timeToMinutes(value) {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(value || ''));
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+}
+
+function normalizeWeeklySchedule(value) {
+  let schedule = value;
+  if (typeof schedule === 'string') {
+    try {
+      schedule = JSON.parse(schedule);
+    } catch {
+      throw new Error('Weekly schedule must be valid JSON.');
+    }
+  }
+  if (!schedule || typeof schedule !== 'object' || Array.isArray(schedule)) {
+    throw new Error('A weekly schedule is required.');
+  }
+
+  return Object.fromEntries(STORE_DAYS.map(([, day]) => {
+    const entry = schedule[day];
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(`Operating hours for ${day} are required.`);
+    }
+    if (entry.closed === true || entry.closed === 'true') {
+      return [day, { closed: true, open: '', close: '' }];
+    }
+    const open = String(entry.open || '');
+    const close = String(entry.close || '');
+    const openMinutes = timeToMinutes(open);
+    const closeMinutes = timeToMinutes(close);
+    if (openMinutes === null || closeMinutes === null || closeMinutes <= openMinutes) {
+      throw new Error(`Enter valid opening and closing times for ${day}. Closing must be after opening.`);
+    }
+    return [day, { closed: false, open, close }];
+  }));
+}
+
+function legacyHoursToSchedule(value) {
+  const match = /^\s*(\d{1,2}:\d{2}\s*[AP]M)\s*[-–—]\s*(\d{1,2}:\d{2}\s*[AP]M)\s*$/i.exec(String(value || ''));
+  if (!match) return null;
+  const to24Hour = raw => {
+    const parts = /^(\d{1,2}):(\d{2})\s*([AP]M)$/i.exec(raw.trim());
+    if (!parts) return null;
+    let hour = Number(parts[1]);
+    const minute = Number(parts[2]);
+    if (hour < 1 || hour > 12 || minute > 59) return null;
+    hour = (hour % 12) + (parts[3].toUpperCase() === 'PM' ? 12 : 0);
+    return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+  };
+  const open = to24Hour(match[1]);
+  const close = to24Hour(match[2]);
+  if (!open || !close || timeToMinutes(close) <= timeToMinutes(open)) return null;
+  return Object.fromEntries(STORE_DAYS.map(([, day]) => [day, { closed: false, open, close }]));
+}
+
+function storeOrderStatus(settings, now = new Date()) {
+  const acceptingValue = settings.accepting_orders === undefined
+    ? 'true'
+    : String(settings.accepting_orders).trim().toLowerCase();
+  if (!['true', 'false', '1', '0', 'on', 'off'].includes(acceptingValue)) {
+    throw new Error('Accepting Orders setting is invalid.');
+  }
+  const acceptingOrders = ['true', '1', 'on'].includes(acceptingValue);
+  let schedule;
+  if (settings.weekly_schedule) {
+    schedule = normalizeWeeklySchedule(settings.weekly_schedule);
+  } else {
+    schedule = legacyHoursToSchedule(settings.opening_hours);
+  }
+
+  const parts = new Map(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Manila',
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(now).map(part => [part.type, part.value]));
+  const day = STORE_DAYS.find(([short]) => short === parts.get('weekday'))?.[1];
+  const today = day && schedule ? schedule[day] : null;
+  const currentMinutes = Number(parts.get('hour')) * 60 + Number(parts.get('minute'));
+  const withinHours = !today
+    ? true
+    : !today.closed && currentMinutes >= timeToMinutes(today.open) && currentMinutes < timeToMinutes(today.close);
+  const canOrder = acceptingOrders && withinHours;
+  let message = '';
+  if (!acceptingOrders) message = 'Online ordering is paused by the store.';
+  else if (!withinHours) message = today && today.closed
+    ? 'Online ordering is closed for today.'
+    : 'Online ordering is closed outside today’s operating hours.';
+  return {
+    acceptingOrders,
+    isOpen: canOrder,
+    canOrder,
+    day,
+    openingTime: today && !today.closed ? today.open : null,
+    closingTime: today && !today.closed ? today.close : null,
+    message
+  };
+}
+
+async function readStoreSettings() {
+  const { data, error } = await supabase
+    .from('store_settings')
+    .select('setting_key, setting_value, updated_at');
+  if (error) throw error;
+  return data || [];
+}
+
+const MAX_DELIVERY_FEE = 99999999.99;
+
+function getConfiguredDeliveryFee(settings) {
+  if (settings.delivery_fee === undefined || String(settings.delivery_fee).trim() === '') return 0;
+  const fee = Number(settings.delivery_fee);
+  if (!Number.isFinite(fee) || fee < 0 || fee > MAX_DELIVERY_FEE) {
+    throw new Error('Delivery Fee setting is invalid.');
+  }
+  return Math.round((fee + Number.EPSILON) * 100) / 100;
+}
+
+function calculateOrderTotals(subtotal, fulfillment, settings) {
+  const deliveryFee = fulfillment === 'delivery' ? getConfiguredDeliveryFee(settings) : 0;
+  return {
+    deliveryFee,
+    total: fulfillment === 'delivery' ? Number((subtotal + deliveryFee).toFixed(2)) : subtotal
+  };
 }
 
 async function publishEvent(topic, userId, orderId, payload) {
@@ -105,17 +245,132 @@ app.post('/api/login', async (req, res) => {
   }
 });
 
-app.get('/api/me', auth, (req, res) => res.json({ user: req.user }));
+app.get('/api/me', auth, async (req, res) => {
+  try {
+    const { data: user, error } = await supabase
+      .from('users')
+      .select('id, name, email, role')
+      .eq('id', req.user.id)
+      .maybeSingle();
+    if (error) throw error;
+    if (!user) return res.status(401).json({ message: 'Your account could not be found. Please log in again.' });
+    res.json({ user });
+  } catch (e) {
+    console.error('GET /api/me error:', e.message);
+    res.status(500).json({ message: 'Could not verify your account.' });
+  }
+});
+
+app.get('/api/customer/profile', auth, allow('customer'), async (req, res) => {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return res.status(503).json({ message: 'Customer profiles require a server-only SUPABASE_SERVICE_ROLE_KEY.' });
+  }
+  try {
+    const { error: initializeError } = await supabase
+      .from('customer_profiles')
+      .upsert({ user_id: req.user.id }, { onConflict: 'user_id', ignoreDuplicates: true });
+    if (initializeError) throw initializeError;
+
+    const { data, error } = await supabase
+      .from('customer_profiles')
+      .select('*')
+      .eq('user_id', req.user.id)
+      .single();
+    if (error) throw error;
+    res.json({ profile: data });
+  } catch (e) {
+    console.error('GET /api/customer/profile error:', e.message);
+    res.status(500).json({ message: 'Could not load your customer profile. Check the customer profile database migration.' });
+  }
+});
+
+app.put('/api/customer/profile', auth, allow('customer'), async (req, res) => {
+  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    return res.status(503).json({ message: 'Customer profiles require a server-only SUPABASE_SERVICE_ROLE_KEY.' });
+  }
+  const body = req.body || {};
+  const has = key => Object.prototype.hasOwnProperty.call(body, key);
+  const updates = {};
+
+  if (has('address')) {
+    if (typeof body.address !== 'string' || body.address.length > 2000) {
+      return res.status(400).json({ message: 'Address must be 2,000 characters or fewer.' });
+    }
+    updates.address = body.address.trim();
+  }
+  if (has('payment_method')) {
+    const method = body.payment_method;
+    if (method !== null && !['gcash', 'maya', 'cod', 'qrph'].includes(method)) {
+      return res.status(400).json({ message: 'Choose a supported preferred payment method.' });
+    }
+    updates.payment_method = method;
+  }
+  if (has('language')) {
+    if (!['English', 'Filipino', 'Waray'].includes(body.language)) {
+      return res.status(400).json({ message: 'Choose a supported language.' });
+    }
+    updates.language = body.language;
+  }
+  if (has('favorites')) {
+    if (!Array.isArray(body.favorites) || body.favorites.length > 50
+        || body.favorites.some(favorite => typeof favorite !== 'string' || !favorite.trim() || favorite.length > 120)) {
+      return res.status(400).json({ message: 'Favorites must contain up to 50 valid drink names.' });
+    }
+    updates.favorites = body.favorites.map(favorite => favorite.trim());
+  }
+  if (has('avatar')) {
+    if (typeof body.avatar !== 'string' || body.avatar.length > 1400000
+        || (body.avatar && !/^data:image\/(?:png|jpeg|webp|gif);base64,/.test(body.avatar)
+          && !/^https:\/\/[^ ]+$/i.test(body.avatar))) {
+      return res.status(400).json({ message: 'Profile photo must be a supported image or HTTPS image URL under 1 MB.' });
+    }
+    updates.avatar = body.avatar;
+  }
+  if (has('theme')) {
+    if (!['Gold & Dark', 'Warm Espresso'].includes(body.theme)) {
+      return res.status(400).json({ message: 'Choose a supported theme.' });
+    }
+    updates.theme = body.theme;
+  }
+  if (has('date_format')) {
+    if (typeof body.date_format !== 'string' || !body.date_format.trim() || body.date_format.length > 100) {
+      return res.status(400).json({ message: 'Date format must be between 1 and 100 characters.' });
+    }
+    updates.date_format = body.date_format.trim();
+  }
+  if (has('notifications_enabled')) {
+    if (typeof body.notifications_enabled !== 'boolean') {
+      return res.status(400).json({ message: 'Notifications preference must be true or false.' });
+    }
+    updates.notifications_enabled = body.notifications_enabled;
+  }
+  if (!Object.keys(updates).length) {
+    return res.status(400).json({ message: 'No valid customer profile fields were provided.' });
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('customer_profiles')
+      .upsert({ user_id: req.user.id, ...updates, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+      .select('*')
+      .single();
+    if (error) throw error;
+    res.json({ profile: data, message: 'Customer profile saved.' });
+  } catch (e) {
+    console.error('PUT /api/customer/profile error:', e.message);
+    res.status(500).json({ message: 'Could not save your customer profile. Check the customer profile database migration.' });
+  }
+});
 
 app.get('/api/products', async (req, res) => {
   try {
-    let admin = false;
+    let canManageProducts = false;
     const t = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
     if (t) {
-      try { admin = jwt.verify(t, secret).role === 'admin'; } catch {}
+      try { canManageProducts = ['admin', 'cashier'].includes(jwt.verify(t, secret).role); } catch {}
     }
     let query = supabase.from('products').select('*');
-    if (!admin) query = query.eq('available', true);
+    if (!canManageProducts) query = query.eq('available', true);
     const { data, error } = await query.order('category', { ascending: true }).order('name', { ascending: true });
     if (error) throw error;
     res.json(data);
@@ -124,13 +379,29 @@ app.get('/api/products', async (req, res) => {
   }
 });
 
-app.post('/api/products', auth, allow('admin'), async (req, res) => {
-  const { name, category, description, price, image_url } = req.body;
-  if (!name || !price || Number(price) <= 0) return res.status(400).json({ message: 'Product name and valid price are required.' });
+app.post('/api/products', auth, allow('admin', 'cashier'), async (req, res) => {
+  const { name, category, description, price, image_url, available } = req.body;
+  const productName = String(name || '').trim();
+  const productCategory = String(category || 'Milk Tea').trim();
+  const productDescription = String(description || '');
+  const imageUrl = String(image_url || '').trim();
+  const productPrice = Number(price);
+  const availabilityIsValid = available === undefined || [true, false, 'true', 'false', 0, 1].includes(available);
+  if (!productName || productName.length > 120 || !productCategory || productCategory.length > 80
+      || !Number.isFinite(productPrice) || productPrice <= 0 || imageUrl.length > 500 || !availabilityIsValid) {
+    return res.status(400).json({ message: 'Enter a product name, category, valid positive price, image URL within the allowed limits, and valid availability.' });
+  }
   try {
     const { data, error } = await supabase
       .from('products')
-      .insert({ name, category: category || 'Milk Tea', description: description || '', price: Number(price), image_url: image_url || '' })
+      .insert({
+        name: productName,
+        category: productCategory,
+        description: productDescription,
+        price: productPrice,
+        image_url: imageUrl,
+        available: available === undefined ? true : available === true || available === 'true' || available === 1
+      })
       .select()
       .single();
     if (error) throw error;
@@ -142,6 +413,16 @@ app.post('/api/products', auth, allow('admin'), async (req, res) => {
 
 app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => {
   try {
+    let orderSettings = null;
+    if (req.user.role === 'customer') {
+      orderSettings = Object.fromEntries((await readStoreSettings())
+        .map(row => [row.setting_key, row.setting_value]));
+      const status = storeOrderStatus(orderSettings);
+      if (!status.canOrder) {
+        return res.status(409).json({ message: status.message || 'Online ordering is currently unavailable.' });
+      }
+    }
+
     const {
       fulfillment = 'pickup',
       customer_name,
@@ -150,6 +431,7 @@ app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => 
       items,
       payment_method = 'cash',
       payment_reference,
+      cash_tendered,
       proof_image
     } = req.body;
 
@@ -166,10 +448,18 @@ app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => 
     }
 
     const rawMethod = String(payment_method || 'cash').trim().toLowerCase();
-    const method = ['cash', 'cod', 'cash_on_delivery'].includes(rawMethod) ? 'cod' : rawMethod;
-    const allowedMethods = ['gcash', 'maya', 'cod', 'qrph', 'online_banking'];
+    const isCashierPickupCash = req.user.role === 'cashier'
+      && cleanFulfillment === 'pickup'
+      && rawMethod === 'cash';
+    const method = isCashierPickupCash
+      ? 'cash'
+      : ['cash', 'cod', 'cash_on_delivery'].includes(rawMethod) ? 'cod' : rawMethod;
+    const allowedMethods = ['cash', 'gcash', 'maya', 'cod', 'qrph', 'online_banking'];
     if (!allowedMethods.includes(method)) {
       return res.status(400).json({ message: 'Unsupported payment method.' });
+    }
+    if (method === 'cash' && !isCashierPickupCash) {
+      return res.status(400).json({ message: 'Cash payment at pickup is only available to cashier accounts.' });
     }
 
     const online = ['gcash', 'maya', 'qrph', 'online_banking'].includes(method);
@@ -181,8 +471,8 @@ app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => 
       });
     }
 
-    if (method === 'cod') {
-      if (!cleanPhone || cleanPhone.length < 10) {
+    if (method === 'cod' && cleanFulfillment === 'delivery') {
+      if (!cleanPhone || cleanPhone.replace(/\D/g, '').length < 10) {
         return res.status(400).json({ message: 'An active mobile number is required for Cash on Delivery.' });
       }
       if (!cleanAddress || cleanAddress.length < 6) {
@@ -220,9 +510,18 @@ app.post('/api/orders', auth, allow('customer', 'cashier'), async (req, res) => 
       });
     }
 
-    const total = subtotal;
-    const paymentStatus = online ? 'for_verification' : 'pending';
-const initialOrderStatus = online ? 'placed' : 'pending_confirmation';
+    if (cleanFulfillment === 'delivery' && !orderSettings) {
+      orderSettings = Object.fromEntries((await readStoreSettings())
+        .map(row => [row.setting_key, row.setting_value]));
+    }
+    // Store the item subtotal and charged total separately so the fee remains recoverable without changing old orders.
+    const { deliveryFee, total } = calculateOrderTotals(subtotal, cleanFulfillment, orderSettings || {});
+    const tenderedCash = isCashierPickupCash ? Number(cash_tendered) : null;
+    if (isCashierPickupCash && (!Number.isFinite(tenderedCash) || tenderedCash < total)) {
+      return res.status(400).json({ message: 'Cash tendered must cover the server-calculated order total.' });
+    }
+    const paymentStatus = isCashierPickupCash ? 'paid' : online ? 'for_verification' : 'pending';
+    const initialOrderStatus = online ? 'placed' : 'pending_confirmation';
     const code = 'ICH-' + Date.now().toString().slice(-9);
 
     const { data: orderData, error: orderErr } = await supabase
@@ -250,22 +549,30 @@ const initialOrderStatus = online ? 'placed' : 'pending_confirmation';
     await publishEvent('order.created', req.user.id, orderData.id, {
       orderCode: code,
       total,
+      deliveryFee,
       paymentMethod: method,
       paymentStatus,
       orderStatus: initialOrderStatus,
       fulfillment: cleanFulfillment
     });
     res.status(201).json({
-      message: online
-        ? 'Order received. Payment proof is queued for verification.'
-        : 'COD order received. Awaiting confirmation before preparation.',
+      message: isCashierPickupCash
+        ? 'Cash payment recorded. Order is awaiting confirmation.'
+        : online
+          ? 'Order received. Payment proof is queued for verification.'
+          : 'COD order received. Awaiting confirmation before preparation.',
       orderId: orderData.id,
       orderCode: code,
       subtotal,
+      deliveryFee,
       total,
       paymentMethod: method,
       paymentStatus,
-      orderStatus: initialOrderStatus
+      orderStatus: initialOrderStatus,
+      ...(isCashierPickupCash ? {
+        cashTendered: tenderedCash,
+        change: Number((tenderedCash - total).toFixed(2))
+      } : {})
     });
  } catch (e) {
     console.error('POST /api/orders error:', e);
@@ -331,18 +638,44 @@ app.post('/api/staff', auth, allow('admin'), async (req, res) => {
   }
 });
 
+async function countStaffAdminAccounts() {
+  const { count, error } = await supabase
+    .from('users')
+    .select('id', { count: 'exact', head: true })
+    .eq('role', 'admin');
+  if (error) throw error;
+  return count;
+}
+
 app.patch('/api/staff/:id/role', auth, allow('admin'), async (req, res) => {
   const { role } = req.body;
   if (!['admin', 'cashier', 'rider'].includes(role)) return res.status(400).json({ message: 'Invalid staff role.' });
-  if (Number(req.params.id) === req.user.id) return res.status(400).json({ message: 'You cannot change your own role.' });
+  if (String(req.params.id) === String(req.user.id)) return res.status(400).json({ message: 'You cannot change your own role.' });
   try {
+    const { data: target, error: targetError } = await supabase
+      .from('users')
+      .select('id, role')
+      .eq('id', req.params.id)
+      .in('role', ['admin', 'cashier', 'rider'])
+      .maybeSingle();
+    if (targetError) throw targetError;
+    if (!target) return res.status(404).json({ message: 'Staff member not found.' });
+
+    if (target.role === 'admin' && role !== 'admin') {
+      const count = await countStaffAdminAccounts();
+      if (count === null || count <= 1) {
+        return res.status(400).json({ message: 'At least one administrator account must remain.' });
+      }
+    }
+
     const { data, error } = await supabase
       .from('users')
       .update({ role })
       .eq('id', req.params.id)
-      .in('role', ['admin', 'cashier', 'rider'])
-      .select();
-    if (error || !data.length) return res.status(404).json({ message: 'Staff member not found.' });
+      .eq('role', target.role)
+      .select('id');
+    if (error) throw error;
+    if (!data?.length) return res.status(404).json({ message: 'Staff member not found.' });
     res.json({ message: 'Staff role updated.' });
   } catch (e) {
     res.status(500).json({ message: 'Could not update staff role.' });
@@ -350,15 +683,32 @@ app.patch('/api/staff/:id/role', auth, allow('admin'), async (req, res) => {
 });
 
 app.delete('/api/staff/:id', auth, allow('admin'), async (req, res) => {
-  if (Number(req.params.id) === req.user.id) return res.status(400).json({ message: 'You cannot delete your own account.' });
+  if (String(req.params.id) === String(req.user.id)) return res.status(400).json({ message: 'You cannot delete your own account.' });
   try {
+    const { data: target, error: targetError } = await supabase
+      .from('users')
+      .select('id, role')
+      .eq('id', req.params.id)
+      .in('role', ['admin', 'cashier', 'rider'])
+      .maybeSingle();
+    if (targetError) throw targetError;
+    if (!target) return res.status(404).json({ message: 'Staff member not found.' });
+
+    if (target.role === 'admin') {
+      const count = await countStaffAdminAccounts();
+      if (count === null || count <= 1) {
+        return res.status(400).json({ message: 'At least one administrator account must remain.' });
+      }
+    }
+
     const { data, error } = await supabase
       .from('users')
       .delete()
       .eq('id', req.params.id)
-      .in('role', ['admin', 'cashier', 'rider'])
+      .eq('role', target.role)
       .select();
-    if (error || !data.length) return res.status(404).json({ message: 'Staff member not found.' });
+    if (error) throw error;
+    if (!data?.length) return res.status(404).json({ message: 'Staff member not found.' });
     res.json({ message: 'Staff account deleted.' });
   } catch (e) {
     res.status(400).json({ message: 'Could not delete staff account. Existing order records may depend on this account.' });
@@ -367,9 +717,11 @@ app.delete('/api/staff/:id', auth, allow('admin'), async (req, res) => {
 
 app.get('/api/settings', auth, allow('admin'), async (req, res) => {
   try {
-    const { data, error } = await supabase.from('store_settings').select('setting_key, setting_value');
-    if (error) throw error;
-    res.json(Object.fromEntries(data.map(x => [x.setting_key, x.setting_value])));
+    const data = await readStoreSettings();
+    const settings = Object.fromEntries(data.map(row => [row.setting_key, row.setting_value]));
+    const savedAt = data.map(row => row.updated_at).filter(Boolean)
+      .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] || null;
+    res.json({ ...settings, saved_at: savedAt });
   } catch (e) {
     res.status(500).json({ message: 'Could not load store settings.' });
   }
@@ -377,15 +729,91 @@ app.get('/api/settings', auth, allow('admin'), async (req, res) => {
 
 app.put('/api/settings', auth, allow('admin'), async (req, res) => {
   try {
-    const allowed = ['store_name', 'store_address', 'phone', 'opening_hours', 'delivery_radius_km', 'tax_rate', 'welcome_message'];
-    for (const k of allowed) {
-      if (req.body[k] !== undefined) {
-        await supabase.from('store_settings').upsert({ setting_key: k, setting_value: String(req.body[k]) });
+    const body = req.body || {};
+    const allowed = [
+      'store_name', 'store_address', 'phone', 'opening_hours', 'delivery_radius_km',
+      'tax_rate', 'welcome_message', 'business_email', 'accepting_orders', 'weekly_schedule',
+      'delivery_fee', 'minimum_order_amount', 'estimated_delivery_time'
+    ];
+    const updates = [];
+    for (const key of allowed) {
+      if (body[key] === undefined) continue;
+      let value = String(body[key]).trim();
+      if (key === 'weekly_schedule') {
+        try {
+          value = JSON.stringify(normalizeWeeklySchedule(body[key]));
+        } catch (error) {
+          return res.status(400).json({ message: error.message });
+        }
       }
+      if (key === 'accepting_orders' && !['true', 'false'].includes(value.toLowerCase())) {
+        return res.status(400).json({ message: 'Accepting Orders must be enabled or disabled.' });
+      }
+      if (key === 'business_email' && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) {
+        return res.status(400).json({ message: 'Enter a valid business email address.' });
+      }
+      if (key === 'store_name' && !value) {
+        return res.status(400).json({ message: 'Store name is required.' });
+      }
+      if (key === 'delivery_radius_km' || key === 'tax_rate') {
+        if (value === '') {
+          updates.push({ setting_key: key, setting_value: value });
+          continue;
+        }
+        const number = Number(value);
+        const maximum = key === 'tax_rate' ? 100 : 1000;
+        if (!Number.isFinite(number) || number < 0 || number > maximum) {
+          return res.status(400).json({ message: `Enter a valid ${key === 'tax_rate' ? 'tax rate' : 'delivery radius'}.` });
+        }
+        value = String(number);
+      }
+      if (key === 'delivery_fee') {
+        const number = Number(value);
+        if (value === '' || !Number.isFinite(number) || number < 0 || number > MAX_DELIVERY_FEE) {
+          return res.status(400).json({ message: 'Delivery Fee must be a non-negative amount.' });
+        }
+        value = (Math.round((number + Number.EPSILON) * 100) / 100).toFixed(2);
+      }
+      if (key === 'minimum_order_amount') {
+        const number = Number(value);
+        if (value === '' || !Number.isFinite(number) || number < 0 || number > MAX_DELIVERY_FEE) {
+          return res.status(400).json({ message: 'Minimum Order Amount must be a non-negative amount.' });
+        }
+        value = (Math.round((number + Number.EPSILON) * 100) / 100).toFixed(2);
+      }
+      if (key === 'estimated_delivery_time' && (!value || value.length > 40)) {
+        return res.status(400).json({ message: 'Estimated Delivery Time is required and must be 40 characters or fewer.' });
+      }
+      updates.push({ setting_key: key, setting_value: value });
     }
-    res.json({ message: 'Store settings saved.' });
+    if (!updates.length) return res.status(400).json({ message: 'No settings were provided.' });
+    const savedAt = new Date().toISOString();
+    const { data, error } = await supabase
+      .from('store_settings')
+      .upsert(updates.map(setting => ({ ...setting, updated_at: savedAt })), { onConflict: 'setting_key' })
+      .select('setting_key, setting_value, updated_at');
+    if (error) throw error;
+    const persistedAt = (data || []).map(row => row.updated_at).filter(Boolean)
+      .sort((a, b) => new Date(b).getTime() - new Date(a).getTime())[0] || savedAt;
+    res.json({ message: 'Store settings saved.', saved_at: persistedAt });
   } catch (e) {
+    console.error('PUT /api/settings error:', e.message);
     res.status(500).json({ message: 'Could not save settings.' });
+  }
+});
+
+app.get('/api/store-status', async (req, res) => {
+  try {
+    const settings = Object.fromEntries((await readStoreSettings())
+      .map(row => [row.setting_key, row.setting_value]));
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      ...storeOrderStatus(settings),
+      deliveryFee: getConfiguredDeliveryFee(settings),
+      estimatedDeliveryTime: String(settings.estimated_delivery_time || '').trim()
+    });
+  } catch (e) {
+    res.status(503).json({ message: 'Store availability could not be verified.' });
   }
 });
 
@@ -448,24 +876,45 @@ app.get('/api/reports/daily', auth, allow('admin'), async (req, res) => {
   }
 });
 
-app.patch('/api/products/:id', auth, allow('admin'), async (req, res) => {
+app.patch('/api/products/:id', auth, allow('admin', 'cashier'), async (req, res) => {
   const { name, category, description, price, image_url, available } = req.body;
+  const productName = String(name || '').trim();
+  const productCategory = String(category || 'Milk Tea').trim();
+  const productDescription = String(description || '');
+  const imageUrl = String(image_url || '').trim();
+  const productPrice = Number(price);
+  const availabilityIsValid = [true, false, 'true', 'false', 0, 1].includes(available);
+  if (!productName || productName.length > 120 || !productCategory || productCategory.length > 80
+      || !Number.isFinite(productPrice) || productPrice <= 0 || imageUrl.length > 500 || !availabilityIsValid) {
+    return res.status(400).json({ message: 'Enter a product name, category, valid positive price, image URL within the allowed limits, and a valid availability value.' });
+  }
   try {
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('products')
-      .update({ name, category: category || 'Milk Tea', description: description || '', price: Number(price), image_url: image_url || '', available: !!available })
-      .eq('id', req.params.id);
+      .update({
+        name: productName,
+        category: productCategory,
+        description: productDescription,
+        price: productPrice,
+        image_url: imageUrl,
+        available: available === true || available === 'true' || available === 1
+      })
+      .eq('id', req.params.id)
+      .select('id')
+      .maybeSingle();
     if (error) throw error;
+    if (!data) return res.status(404).json({ message: 'Product not found.' });
     res.json({ message: 'Product updated.' });
   } catch (e) {
     res.status(500).json({ message: 'Could not update product.' });
   }
 });
 
-app.delete('/api/products/:id', auth, allow('admin'), async (req, res) => {
+app.delete('/api/products/:id', auth, allow('admin', 'cashier'), async (req, res) => {
   try {
-    const { error } = await supabase.from('products').delete().eq('id', req.params.id);
+    const { data, error } = await supabase.from('products').delete().eq('id', req.params.id).select('id').maybeSingle();
     if (error) throw error;
+    if (!data) return res.status(404).json({ message: 'Product not found.' });
     res.json({ message: 'Product deleted.' });
   } catch (e) {
     res.status(400).json({ message: 'This product is used in an order or cannot be deleted.' });
@@ -498,30 +947,68 @@ app.get('/api/rider/available', auth, allow('rider'), async (req, res) => {
   try {
     const { data, error } = await supabase
       .from('orders')
-      .select('*')
+      .select('id, order_code, customer_name, customer_phone, delivery_address, items_json, total, payment_method, payment_status, order_status, fulfillment, rider_id, created_at')
       .eq('fulfillment', 'delivery')
       .is('rider_id', null)
       .in('order_status', ['placed', 'pending_confirmation', 'confirmed', 'ready'])
       .order('created_at', { ascending: true });
     if (error) throw error;
-    res.json(data);
+    res.json(Array.isArray(data) ? data : []);
   } catch (e) {
+    console.error('GET /api/rider/available error:', e.message);
     res.status(500).json({ message: 'Could not load available deliveries.' });
   }
 });
 
+// Order IDs in this system are positive integers. Validate before hitting the DB.
+function parseOrderId(raw) {
+  const id = Number(raw);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
 app.post('/api/rider/claim/:id', auth, allow('rider'), async (req, res) => {
+  const orderId = parseOrderId(req.params.id);
+  if (!orderId) return res.status(400).json({ message: 'A valid order ID is required.' });
   try {
+    // The .is('rider_id', null) + .in(status) guard is the single atomic check that
+    // makes the claim safe: only one rider can move an unclaimed, claimable order.
     const { data, error } = await supabase
       .from('orders')
       .update({ rider_id: req.user.id, order_status: 'out_for_delivery' })
-      .eq('id', req.params.id)
+      .eq('id', orderId)
       .is('rider_id', null)
       .eq('fulfillment', 'delivery')
-      .select();
-    if (error || !data.length) return res.status(409).json({ message: 'This delivery was already claimed or is unavailable.' });
-    res.json({ message: 'Delivery accepted.' });
+      .in('order_status', ['placed', 'pending_confirmation', 'confirmed', 'ready'])
+      .select('id')
+      .maybeSingle();
+
+    if (error) {
+      console.error('POST /api/rider/claim error:', error.message);
+      return res.status(500).json({ message: 'Could not accept delivery.' });
+    }
+    if (!data) {
+      // Distinguish a genuinely missing order from one already taken/completed.
+      const { data: existing } = await supabase
+        .from('orders')
+        .select('id, rider_id, order_status, fulfillment')
+        .eq('id', orderId)
+        .maybeSingle();
+      if (!existing) return res.status(404).json({ message: 'Order not found.' });
+      if (existing.fulfillment !== 'delivery') {
+        return res.status(409).json({ message: 'This order is not a delivery order.' });
+      }
+      if (['delivered', 'cancelled'].includes(String(existing.order_status))) {
+        return res.status(409).json({ message: 'This order is already completed or cancelled.' });
+      }
+      return res.status(409).json({ message: 'This delivery was already claimed by another rider.' });
+    }
+    await publishEvent('rider.delivery.claimed', null, orderId, {
+      rider_id: req.user.id,
+      rider_name: req.user.name
+    });
+    res.json({ message: 'Delivery accepted.', orderId });
   } catch (e) {
+    console.error('POST /api/rider/claim error:', e.message);
     res.status(500).json({ message: 'Could not accept delivery.' });
   }
 });
@@ -563,13 +1050,35 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'cashier', 'rider'), as
   try {
     const { data: existing, error: findErr } = await supabase
       .from('orders')
-      .select('id, user_id, order_code, payment_method, payment_status')
+      .select('id, user_id, order_code, payment_method, payment_status, order_status, fulfillment, rider_id')
       .eq('id', req.params.id)
       .single();
 
     if (findErr || !existing) return res.status(404).json({ message: 'Order not found.' });
 
     const isCod = ['cod', 'cash'].includes(String(existing.payment_method || '').toLowerCase());
+    if (req.user.role === 'cashier') {
+      const currentStatus = String(existing.order_status || 'placed').toLowerCase();
+      const isTerminal = ['delivered', 'completed', 'cancelled'].includes(currentStatus);
+      let nextStatus = null;
+      if (['placed', 'pending', 'pending_confirmation'].includes(currentStatus)) nextStatus = 'confirmed';
+      else if (currentStatus === 'confirmed') nextStatus = 'preparing';
+      else if (currentStatus === 'preparing') nextStatus = 'ready';
+      else if (currentStatus === 'ready') {
+        if (existing.fulfillment === 'pickup') nextStatus = 'delivered';
+        else if (existing.fulfillment === 'delivery' && existing.rider_id) nextStatus = 'out_for_delivery';
+      } else if (currentStatus === 'out_for_delivery' && existing.fulfillment === 'delivery' && existing.rider_id) {
+        nextStatus = 'delivered';
+      }
+
+      const validCashierTransition = status === 'cancelled'
+        ? !isTerminal
+        : status === nextStatus;
+      if (!validCashierTransition) {
+        return res.status(409).json({ message: 'This order cannot move to that status from its current state. Refresh the queue and try again.' });
+      }
+    }
+
     if (status !== 'cancelled' && !isCod && existing.payment_status !== 'paid') {
       return res.status(400).json({ message: 'Payment-first rule: Verify online payment as paid before updating order progress.' });
     }
@@ -577,12 +1086,18 @@ app.patch('/api/orders/:id/status', auth, allow('admin', 'cashier', 'rider'), as
       return res.status(400).json({ message: 'COD rule: Mark payment as paid/collected upon delivery completion.' });
     }
 
-    const { error } = await supabase
+    let updateQuery = supabase
       .from('orders')
       .update({ order_status: status })
       .eq('id', req.params.id);
-
+    if (req.user.role === 'cashier') {
+      updateQuery = updateQuery.eq('order_status', existing.order_status).select('id');
+    }
+    const { data: updated, error } = await updateQuery;
     if (error) throw error;
+    if (req.user.role === 'cashier' && !updated?.length) {
+      return res.status(409).json({ message: 'This order was updated by another staff member. Refresh the queue before continuing.' });
+    }
     await publishEvent('order.status.updated', existing.user_id, Number(req.params.id), { orderCode: existing.order_code, status });
     res.json({ message: 'Order status updated.' });
   } catch (e) {
@@ -596,25 +1111,42 @@ app.patch('/api/orders/:id/payment', auth, allow('admin', 'cashier', 'rider'), a
   try {
     const { data: existing, error: findErr } = await supabase
       .from('orders')
-      .select('id, user_id, order_code, payment_method, rider_id')
+      .select('id, user_id, order_code, payment_method, payment_status, fulfillment, order_status, rider_id')
       .eq('id', req.params.id)
       .single();
 
     if (findErr || !existing) return res.status(404).json({ message: 'Order not found.' });
 
     const isCod = ['cod', 'cash'].includes(String(existing.payment_method || '').toLowerCase());
+    if (req.user.role === 'cashier') {
+      if (status !== 'paid') {
+        return res.status(400).json({ message: 'Cashiers can only verify and mark an unpaid order as paid.' });
+      }
+      if (existing.payment_status === 'paid') {
+        return res.status(409).json({ message: 'This payment is already marked as paid.' });
+      }
+      if (isCod && existing.fulfillment === 'delivery' && !['delivered', 'cancelled'].includes(existing.order_status)) {
+        return res.status(409).json({ message: 'Cash on delivery can only be marked paid after delivery is complete or the collected payment is confirmed.' });
+      }
+    }
     if (req.user.role === 'rider') {
       if (!isCod || Number(existing.rider_id) !== Number(req.user.id)) {
         return res.status(403).json({ message: 'Riders can only update payment status for their assigned COD deliveries.' });
       }
     }
 
-    const { error } = await supabase
+    let updateQuery = supabase
       .from('orders')
       .update({ payment_status: status })
       .eq('id', req.params.id);
-
+    if (req.user.role === 'cashier') {
+      updateQuery = updateQuery.eq('payment_status', existing.payment_status).select('id');
+    }
+    const { data: updated, error } = await updateQuery;
     if (error) throw error;
+    if (req.user.role === 'cashier' && !updated?.length) {
+      return res.status(409).json({ message: 'This payment was updated by another staff member. Refresh the queue before continuing.' });
+    }
     await publishEvent('payment.status.updated', existing.user_id, Number(req.params.id), { orderCode: existing.order_code, payment_status: status });
     res.json({ message: 'Payment status updated.' });
   } catch (e) {
